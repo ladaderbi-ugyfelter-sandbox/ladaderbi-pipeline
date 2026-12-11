@@ -76,12 +76,12 @@ jobs:
           bash ./.pipeline/spec-kapu.sh "$FAJL"
       - id: b
         run: echo "branch=lada/i${IGENY}" >> "$GITHUB_OUTPUT"
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.4
         with: { issue: "${{ inputs.igeny }}", allapot: felderites, megjegyzes: "Spec-kapu rendben, a felderítő ügynök indul.", token: "${{ github.token }}", slack_token: "${{ secrets.SLACK_BOT_TOKEN }}", csatorna: "${{ vars.SLACK_CSATORNA }}" }
 
   felderito:                                   # csak olvas; a feltárást (és opcionálisan egy kérdést) a láda mappájába írja
     needs: elofeltetelek
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.3
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.4
     permissions: { contents: write }           # a hívott workflow legfeljebb ennyit kaphat
     with:
       agent: felderito
@@ -97,7 +97,7 @@ jobs:
 
   dontes:                                      # kérdés | gyorsítósáv | emberhez | spec jóváhagyás – utána a workflow véget ér
     needs: [elofeltetelek, felderito]
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/spec-utan.yml@v0.3
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/spec-utan.yml@v0.4
     permissions: { contents: write, issues: write, statuses: write, actions: read }
     with:
       igeny: ${{ inputs.igeny }}
@@ -125,10 +125,10 @@ jobs:
         with: { fetch-depth: 0 }
       - if: steps.v.outputs.lehet == 'igen'
         id: j
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/atado-jegyzet@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/atado-jegyzet@v0.4
         with: { issue: "${{ inputs.igeny }}", ok: "Az igény-beérkezési folyamat hibával megállt.", token: "${{ github.token }}" }
       - if: steps.v.outputs.lehet == 'igen'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.4
         with:
           issue: "${{ inputs.igeny }}"
           allapot: emberhez

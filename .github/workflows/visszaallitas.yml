@@ -1,0 +1,97 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/visszaallitas.yml – újrahasznosítható workflow (v0.4 „Kiadási lánc”).
+# Ládaderbi – Ügyféltér projekt: az éles változat visszaállítása. A projekt-repó vékony hívója (pipeline-visszaallitas.yml) indítja
+# a `kiadas` concurrency-csoportban: repository_dispatch visszaallitas_inditas (Slack /kiadas visszaallit [sha]) vagy kézzel.
+#   cél: a megadott SHA (a main őse kell legyen) vagy az „eles-elozo” címke → „eles” ← cél, „eles-elozo” ← a korábbi éles
+#   → az éles Worker /health végpontja a célt mutatja → éles smoke → Slack-megerősítés. Piros smoke: visszaáll az eredetire.
+name: visszaallitas
+on:
+  workflow_call:
+    inputs:
+      sha:      { type: string, required: false, default: "" }   # üresen: eles-elozo
+      kero:     { type: string, required: false, default: "" }
+      eles_url: { type: string, required: true }
+    secrets:
+      SLACK_BOT_TOKEN:      { required: false }
+      CLOUDFLARE_API_TOKEN: { required: false }
+
+permissions:
+  contents: read
+
+jobs:
+  visszaallitas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: write, issues: read }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VESZFEK: ${{ vars.PIPELINE_VESZFEK }}
+      SHA_BE: ${{ inputs.sha }}
+      KERO: ${{ inputs.kero }}
+      ELES_URL: ${{ inputs.eles_url }}
+      SLACK_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+      CSATORNA: ${{ vars.SLACK_CSATORNA }}
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CF_KV: ${{ vars.CF_KV_NAMESPACE_ID }}
+    steps:
+      - name: "Vészfék, bemenet"
+        run: |
+          set -euo pipefail
+          [ "$VESZFEK" != "true" ] || { echo "::error::VÉSZFÉK"; exit 1; }
+          [ -z "$SHA_BE" ] || [[ "$SHA_BE" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::Érvénytelen SHA"; exit 1; }
+          [[ "$ELES_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "::error::Érvénytelen ELES_URL"; exit 1; }
+      - uses: actions/checkout@v4
+        with: { ref: main, fetch-depth: 0 }
+      - id: m
+        name: "Az „eles” címke visszaállítása"
+        run: |
+          set -euo pipefail
+          R="$GITHUB_REPOSITORY"
+          regi=$(gh api "repos/$R/git/ref/tags/eles" --jq '.object.sha')
+          regi_elozo=$(gh api "repos/$R/git/ref/tags/eles-elozo" --jq '.object.sha' 2>/dev/null || echo "")
+          if [ -n "$SHA_BE" ]; then cel=$(git rev-parse --verify -q "$SHA_BE^{commit}" || true); else cel="$regi_elozo"; fi
+          [[ "$cel" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Nincs érvényes visszaállítási cél"; exit 1; }
+          git merge-base --is-ancestor "$cel" origin/main || { echo "::error::A cél (${cel:0:7}) nem a main őse"; exit 1; }
+          { echo "regi=$regi"; echo "regi_elozo=$regi_elozo"; echo "cel=$cel"; } >> "$GITHUB_OUTPUT"
+          if [ "$cel" = "$regi" ]; then echo "azonos=igen" >> "$GITHUB_OUTPUT"; echo "Az éles már a(z) \`${cel:0:7}\` változaton áll." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          gh api -X PATCH "repos/$R/git/refs/tags/eles-elozo" -f sha="$regi" -F force=true >/dev/null 2>&1 \
+            || gh api -X POST "repos/$R/git/refs" -f ref="refs/tags/eles-elozo" -f sha="$regi" >/dev/null
+          gh api -X PATCH "repos/$R/git/refs/tags/eles" -f sha="$cel" -F force=true >/dev/null
+          if [ -n "$CF_TOKEN" ] && [ -n "$CF_ACCOUNT" ] && [ -n "$CF_KV" ]; then
+            jq -cn --arg e "$cel" --arg z "$regi" --arg f "$(date -u +%FT%TZ)" --arg k "${KERO:-$GITHUB_ACTOR}" '{eles_sha:$e, elozo_sha:$z, frissitve:$f, igenyek:[], kiado:$k, mod:"visszaallitas", forras:"kv"}' \
+              | curl -fsS -X PUT "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/storage/kv/namespaces/$CF_KV/values/eles" \
+                  -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: text/plain" --data-binary @- >/dev/null || echo "::warning::A KV-írás nem sikerült"
+          fi
+          echo "### Visszaállítás: \`${regi:0:7}\` → \`${cel:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.m.outputs.azonos != 'igen'
+        id: s
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/smoke@v0.4
+        with:
+          url: ${{ inputs.eles_url }}
+          kornyezet: eles
+          sha: ${{ steps.m.outputs.cel }}
+          varakozas_mp: "180"
+      - name: "Eredmény: Slack-megerősítés (piros smoke esetén vissza az eredetire)"
+        if: always() && steps.m.outcome == 'success'
+        env:
+          REGI: ${{ steps.m.outputs.regi }}
+          REGI_ELOZO: ${{ steps.m.outputs.regi_elozo }}
+          CEL: ${{ steps.m.outputs.cel }}
+          AZONOS: ${{ steps.m.outputs.azonos }}
+          OK: ${{ steps.s.outputs.ok }}
+        run: |
+          set -uo pipefail
+          R="$GITHUB_REPOSITORY"; kero="${KERO:-$GITHUB_ACTOR}"; [[ "$kero" =~ ^U[A-Z0-9]+$ ]] && kero="<@$kero>"
+          if [ "$AZONOS" = "igen" ]; then x=":information_source: Visszaállítás ($kero): az éles már a(z) \`${CEL:0:7}\` változaton áll."; hiba=0
+          elif [ "$OK" = "igen" ]; then x=":leftwards_arrow_with_hook: *Éles visszaállítva* ($kero): \`${REGI:0:7}\` → \`${CEL:0:7}\` · éles smoke zöld · <$ELES_URL|$ELES_URL>"; hiba=0
+          else
+            gh api -X PATCH "repos/$R/git/refs/tags/eles" -f sha="$REGI" -F force=true >/dev/null || true
+            [ -z "$REGI_ELOZO" ] || gh api -X PATCH "repos/$R/git/refs/tags/eles-elozo" -f sha="$REGI_ELOZO" -F force=true >/dev/null || true
+            x=":rotating_light: Visszaállítás ($kero) a(z) \`${CEL:0:7}\` változatra: az éles smoke PIROS, ezért az éles maradt a(z) \`${REGI:0:7}\` változaton. Futás: $GITHUB_SERVER_URL/$R/actions/runs/$GITHUB_RUN_ID"; hiba=1
+          fi
+          if [ -n "$SLACK_TOKEN" ] && [[ "$CSATORNA" =~ ^[CDGU][A-Z0-9]+$ ]]; then
+            jq -n --arg c "$CSATORNA" --arg x "$x" '{channel:$c, text:$x}' \
+              | curl -sS --max-time 20 https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" -H "Content-Type: application/json; charset=utf-8" --data @- >/dev/null || true
+          fi
+          echo "$x" >> "$GITHUB_STEP_SUMMARY"
+          exit $hiba

@@ -1,10 +1,11 @@
 # ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot – az igény állapotának átírása (allapot:* label).
+# v0.4: az issue lehet szóközzel elválasztott lista (a kiadás egyszerre több jegyet visz élesbe).
 # v0.3: opcionális élő Slack-állapotkártya a közös csatornában (slack_token + csatorna): igényenként EGY fő üzenet,
 # amelyet minden állapotváltáskor chat.update frissít; a mérföldkő a kártya szálába kerül. Slack-hiba nem állítja meg a pipeline-t.
 name: allapot
 description: Pontosan egy allapot:* labelt hagy az issue-n, opcionálisan kommentet ír és frissíti az élő Slack-állapotkártyát.
 inputs:
-  issue:        { description: "Issue száma", required: true }
+  issue:        { description: "Issue száma (v0.4: szóközzel elválasztott lista is lehet, pl. kiadásnál)", required: true }
   allapot:      { description: "Új állapot (kisbetű, kötőjel)", required: true }
   megjegyzes:   { description: "Komment az issue-ra", required: false, default: "" }
   token:        { description: "GitHub token (issues: write)", required: true }
@@ -30,5 +31,7 @@ runs:
         ELONEZET_URL: ${{ inputs.elonezet_url }}
         VESZFEK: ${{ vars.PIPELINE_VESZFEK }}
       run: |
-        "${{ github.action_path }}/allapot.sh" "$ISSUE" "$ALLAPOT" "$MEGJ"
-        "${{ github.action_path }}/kartya.sh" "$ISSUE" "$ALLAPOT" || echo "::warning::A Slack-állapotkártya nem frissült (a pipeline folytatódik)"
+        for n in $ISSUE; do
+          "${{ github.action_path }}/allapot.sh" "$n" "$ALLAPOT" "$MEGJ"
+          "${{ github.action_path }}/kartya.sh" "$n" "$ALLAPOT" || echo "::warning::A Slack-állapotkártya nem frissült (a pipeline folytatódik)"
+        done

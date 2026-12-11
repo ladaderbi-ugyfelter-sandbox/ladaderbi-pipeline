@@ -1,0 +1,71 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/smoke – determinisztikus smoke teszt egy ügyféltér Workeren (v0.4).
+# 1) A <url>/health végpontot legfeljebb `varakozas_mp` másodpercig kérdezi, amíg a `kornyezet` és a `sha` a vártnak felel meg
+#    (előnézetnél egy újabb main-commit is elfogadható, ha a várt SHA az őse – ehhez a hívó checkoutja kell, fetch-depth: 0).
+# 2) A projekt `.pipeline/smoke.yml` listája szerint ellenőriz (útvonal, státusz, `tartalmaz` szöveg, élő tartalom: nem beépített
+#    tartalék és `x-tartalom-ref` = a kiszolgált SHA). A fájl hiányában az alaplista fut: /, /styles.css, /app.js, /api/health.
+# Nem állítja meg a hívót: a kimenet `ok` (igen | nem) és `jelentes` (markdown); a döntés a hívóé (zárt irány).
+name: smoke
+description: Ügyféltér Worker smoke teszt (health + smoke.yml), ok/jelentés kimenettel.
+inputs:
+  url:         { description: "A Worker címe (https://…workers.dev)", required: true }
+  kornyezet:   { description: "elonezet | eles", required: true }
+  sha:         { description: "A várt commit SHA (40 karakter)", required: true }
+  smoke_fajl:  { description: "Smoke-lista a projekt-repóban", required: false, default: ".pipeline/smoke.yml" }
+  varakozas_mp: { description: "Legfeljebb ennyi mp-ig vár a health SHA-ra", required: false, default: "150" }
+outputs:
+  ok:        { description: "igen | nem", value: "${{ steps.s.outputs.ok }}" }
+  jelentes:  { description: "Markdown jelentés", value: "${{ steps.s.outputs.jelentes }}" }
+  kiszolgalt: { description: "A Worker által kiszolgált SHA", value: "${{ steps.s.outputs.kiszolgalt }}" }
+runs:
+  using: composite
+  steps:
+    - id: s
+      shell: bash
+      env:
+        URL: ${{ inputs.url }}
+        KORNYEZET: ${{ inputs.kornyezet }}
+        SHA: ${{ inputs.sha }}
+        SMOKE_FAJL: ${{ inputs.smoke_fajl }}
+        VARAKOZAS: ${{ inputs.varakozas_mp }}
+      run: |
+        set -uo pipefail
+        URL="${URL%/}"; hibak=(); sorok=()
+        [[ "$URL" =~ ^https://[A-Za-z0-9.-]+(/.*)?$ && "$SHA" =~ ^[0-9a-f]{40}$ && "$KORNYEZET" =~ ^(elonezet|eles)$ ]] || { echo "ok=nem" >> "$GITHUB_OUTPUT"; echo "jelentes=Érvénytelen smoke-bemenet" >> "$GITHUB_OUTPUT"; exit 0; }
+        hatar=$(( $(date +%s) + VARAKOZAS )); kiszolgalt=""; egyezik=nem
+        while :; do
+          h=$(curl -fsS --max-time 15 -H 'cache-control: no-cache' "$URL/health?t=$(date +%s%N)" 2>/dev/null || echo '{}')
+          kiszolgalt=$(jq -r '.sha // ""' <<< "$h" 2>/dev/null || true); k=$(jq -r '.kornyezet // ""' <<< "$h" 2>/dev/null || true)
+          if [ "$k" = "$KORNYEZET" ] && [ "$kiszolgalt" = "$SHA" ]; then egyezik=igen; break; fi
+          if [ "$k" = "elonezet" ] && [ "$KORNYEZET" = "elonezet" ] && [[ "$kiszolgalt" =~ ^[0-9a-f]{40}$ ]] \
+             && git cat-file -e "$kiszolgalt^{commit}" 2>/dev/null && git merge-base --is-ancestor "$SHA" "$kiszolgalt" 2>/dev/null; then
+            egyezik=igen; sorok+=("- :information_source: az előnézet már egy újabb main-változatot mutat (\`${kiszolgalt:0:7}\`), amely tartalmazza a vizsgáltat"); break
+          fi
+          [ "$(date +%s)" -lt "$hatar" ] || break
+          sleep 5
+        done
+        if [ "$egyezik" = "igen" ]; then sorok+=("- :white_check_mark: \`/health\`: kornyezet=\`$KORNYEZET\`, sha=\`${kiszolgalt:0:7}\`")
+        else hibak+=("/health: a várt \`${SHA:0:7}\` helyett \`${kiszolgalt:0:7}\` (${VARAKOZAS} mp után)"); fi
+        if [ -f "$SMOKE_FAJL" ] && lista=$(yq -o=json '.ellenorzesek // []' "$SMOKE_FAJL" 2>/dev/null) && [ "$(jq length <<< "$lista")" -gt 0 ]; then :; else
+          lista='[{"ut":"/","statusz":200,"tartalmaz":"Ládaderbi","elo_tartalom":true},{"ut":"/styles.css","statusz":200,"elo_tartalom":true},{"ut":"/app.js","statusz":200,"elo_tartalom":true},{"ut":"/api/health","statusz":200,"tartalmaz":"\"allapot\":\"ok\""}]'
+        fi
+        while IFS= read -r e; do
+          ut=$(jq -r '.ut' <<< "$e"); vart=$(jq -r '.statusz // 200' <<< "$e"); tart=$(jq -r '.tartalmaz // ""' <<< "$e"); elo=$(jq -r '.elo_tartalom // false' <<< "$e")
+          [[ "$ut" =~ ^/[A-Za-z0-9/._?=-]*$ ]] || { hibak+=("érvénytelen útvonal a smoke-listában: $ut"); continue; }
+          f=$(mktemp); b=$(mktemp)
+          st=$(curl -sS --max-time 20 -D "$f" -o "$b" -w '%{http_code}' "$URL$ut" 2>/dev/null || echo 000)
+          forras=$(tr -d '\r' < "$f" | awk -F': ' 'tolower($1)=="x-tartalom-forras"{print $2}' | tail -1)
+          ref=$(tr -d '\r' < "$f" | awk -F': ' 'tolower($1)=="x-tartalom-ref"{print $2}' | tail -1)
+          baj=""
+          [ "$st" = "$vart" ] || baj+="státusz $st (várt: $vart); "
+          [ -z "$tart" ] || grep -qF -- "$tart" "$b" || baj+="hiányzik: \"$tart\"; "
+          if [ "$elo" = "true" ]; then
+            [ -n "$forras" ] && [ "$forras" != "beepitett" ] || baj+="beépített tartalék szolgált (x-tartalom-forras: ${forras:-nincs}); "
+            [ -z "$kiszolgalt" ] || [ "$ref" = "$kiszolgalt" ] || baj+="x-tartalom-ref: ${ref:0:7} ≠ ${kiszolgalt:0:7}; "
+          fi
+          if [ -z "$baj" ]; then sorok+=("- :white_check_mark: \`$ut\` → $st"); else hibak+=("\`$ut\`: ${baj%; }"); fi
+          rm -f "$f" "$b"
+        done < <(jq -c '.[]' <<< "$lista")
+        for h in "${hibak[@]}"; do sorok+=("- :x: $h"); done
+        ok=igen; [ "${#hibak[@]}" -eq 0 ] || ok=nem
+        { echo "ok=$ok"; echo "kiszolgalt=$kiszolgalt"; echo "jelentes<<SMOKE_VEGE"; printf '%s\n' "${sorok[@]}"; echo "SMOKE_VEGE"; } >> "$GITHUB_OUTPUT"
+        { echo "### Smoke ($KORNYEZET, \`${SHA:0:7}\`): $ok"; printf '%s\n' "${sorok[@]}"; } >> "$GITHUB_STEP_SUMMARY"

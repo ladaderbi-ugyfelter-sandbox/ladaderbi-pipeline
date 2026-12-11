@@ -1,9 +1,9 @@
 # ladaderbi-pipeline
 
-A **Ládaderbi – Ügyféltér projekt** saját fejlesztésű AI-ügynök pipeline-jának verziózott motorja (kísérleti változat, `v0.3` „Kapuk és belépés”: felderítés és spec-jóváhagyás; fejlesztő ügynök, CI-kapu, független átnéző (`atnezo`), védett területek gépi kapuja, automatikus beolvasztás (`AUTOMERGE_ATNEZO`); kétutas belépés `tipus:uj-funkcio` / `tipus:hiba` gyorsítósávval és prompt-injekciós kapuval; strukturált visszakérdezés; átadó jegyzet; Slack DM-kártyák több jóváhagyónak és élő csatorna-kártya).
+A **Ládaderbi – Ügyféltér projekt** saját fejlesztésű AI-ügynök pipeline-jának verziózott motorja (kísérleti változat, `v0.4` „Kiadási lánc”: előnézet + smoke teszt, átvétel (visszateszt), napi 07:30-as és azonnali éles kiadás, visszaállítás; a `v0.3` „Kapuk és belépés” elemei: felderítés és spec-jóváhagyás; fejlesztő ügynök, CI-kapu, független átnéző (`atnezo`), védett területek gépi kapuja, automatikus beolvasztás (`AUTOMERGE_ATNEZO`); kétutas belépés `tipus:uj-funkcio` / `tipus:hiba` gyorsítósávval és prompt-injekciós kapuval; strukturált visszakérdezés; átadó jegyzet; Slack DM-kártyák több jóváhagyónak és élő csatorna-kártya).
 
 A projekt-repók vékony hívó workflow-kkal, verzióhoz (taghez) kötve használják:
-`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.3`.
+`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.4`.
 
 ## Tartalom
 
@@ -33,10 +33,10 @@ Alapértelmezés: Cursor CLI, a `CURSOR_API_KEY` secrettel. A kísérlet egy saj
 ```bash
 ./scripts/beallit-org.sh <kiserleti-szervezet>
 git add -A && git commit -m "ORG beállítása"
-git tag v0.3 && git push origin main --tags
+git tag v0.4 && git push origin main --tags
 ```
 
-A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f v0.3 && git push -f origin v0.3`), vagy új verziót kell kiadni (`v0.4`), és a projekt-repó hívóiban átírni.
+A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f v0.4 && git push -f origin v0.4`), vagy új verziót kell kiadni (`v0.5`), és a projekt-repó hívóiban átírni.
 
 ## Projekt-repó beállítások a 2. fázishoz
 
@@ -60,3 +60,22 @@ A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f 
 
 Új repó-változók: `AUTOMERGE_ATNEZO` (`igen`/`nem`), `JOVAHAGYO_VEDETT` (opcionális); minden `JOVAHAGYO_*` vesszős `U…` listát is fogad.
 A beágyazási mélység: projekt-hívó → `igeny-beerkezett` / `jovahagyas-megerkezett` → `spec-utan` / `fejlesztes-kor` → `agent-run` (a GitHub legfeljebb 4 szintet enged).
+
+## v0.4 elemei („Kiadási lánc”)
+
+Két külön felület: az **előnézet** (`ladaderbi-ugyfelter-elonezet` Worker) mindig a `main` legfrissebb commitját mutatja „ELŐNÉZET (tesztkörnyezet)” sávval; az **éles** (`ladaderbi-ugyfelter-demo` Worker) kizárólag az utolsó átvett és kiadott változatot. Az éles hivatkozás egyetlen forrása a projekt-repó `eles` git címkéje (előző: `eles-elozo`), amelyet a pipeline a `GITHUB_TOKEN`-nel mozgat – **új titok nem kell**. Az éles Worker az utolsó ismert állapotot a Cloudflare KV-ban (`LADADERBI_KIADAS`, kötés: `KIADAS_KV`) tartja, így GitHub-kiesésnél sem esik vissza a `main`-re.
+
+| Fájl | Szerep |
+|---|---|
+| `workflows/elonezet.yml` | beolvasztás után: az előnézet a vizsgált SHA-t szolgálja → smoke (`.pipeline/smoke.yml`) → `ladaderbi/elonezet-smoke` státusz → átvétel-kártya DM-ben (`JOVAHAGYO_ATVETEL` \|\| `JOVAHAGYO_ALAP`), `allapot:atvetelre-var`; piros: `allapot:emberhez` + `kiadas:blokkolt` |
+| `workflows/kiadas.yml` | napi (07:30 Budapest) / azonnali / kézi kiadás: blokkolók (zárt irány) → a legmagasabb átvett commit a lineáris `main`-en → `eles` címke + `release-ÉÉÉÉ-HH-NN` → éles smoke (piros: automatikus visszaállítás) → `allapot:eles`, lezárás, Slack-összefoglaló |
+| `workflows/visszaallitas.yml` | az `eles` címke visszaállítása (`eles-elozo` vagy megadott SHA), éles smoke, Slack-megerősítés |
+| `workflows/jovahagyas-megerkezett.yml` | a beolvasztás már nem zárja le a jegyet (`allapot:elonezeten` + `elonezet_inditas` jel); `atvetel` → `elfogad` / `elfogad-azonnal` / `visszadob` |
+| `actions/smoke` | determinisztikus smoke teszt egy ügyféltér Workeren (`/health` SHA-várakozás + `smoke.yml`) |
+| `actions/kerj-jovahagyast` | `atvetel` kártya: Elfogad (napi kiadásba) · Elfogad + azonnali élesítés · Visszadob (blokkolja az élesítést) |
+| `actions/allapot` | több jegy egyszerre (kiadás), új állapotok ikonjai, `kiadas:blokkolt` jelzés a kártyán |
+
+Állapotgép: `elonezeten` → (smoke zöld) `atvetelre-var` → (elfogad) `kiadasra-var` → (kiadas.yml) `eles` + lezárva; (visszadob) `atvetel-visszadobva` + `kiadas:blokkolt`.
+
+Repó-változók (mind opcionális): `ELONEZET_URL`, `ELES_URL` (a projekt-hívók alapértéket adnak), `JOVAHAGYO_ATVETEL`, `JOVAHAGYO_KIADAS`, `KIADAS_NAPI_IDO` (alap `07:30`), `KIADAS_NAPOK` (alap `1-7`; pl. `1-5` = hétköznap). Opcionális KV-írás a pipeline-ból: titok `CLOUDFLARE_API_TOKEN` + változók `CLOUDFLARE_ACCOUNT_ID`, `CF_KV_NAMESPACE_ID` (nélkülük is működik: a Worker a címkét olvassa).
+A `GITHUB_TOKEN`-nel végzett merge nem indít push-workflow-t, ezért a pipeline `repository_dispatch` (`elonezet_inditas`, `kiadas_inditas`) jellel indítja a következő lépést.

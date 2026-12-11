@@ -33,7 +33,7 @@ env:
 
 jobs:
   fejleszto:
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.3
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.4
     permissions: { contents: write }
     with:
       agent: fejleszto
@@ -91,7 +91,7 @@ jobs:
           [ -n "$szoveg" ] || szoveg=$(sed '/^[[:space:]]*$/d' "$F" | head -c 600)
           { echo "szoveg<<OSSZ_VEGE"; printf '%s\n' "$szoveg"; echo "OSSZ_VEGE"; } >> "$GITHUB_OUTPUT"
       - id: v
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/vedett-kapu@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/vedett-kapu@v0.4
         with: { issue: "${{ inputs.igeny }}", token: "${{ github.token }}" }
       - id: d
         name: "Az átnéző bemenete: a változás diffje (a fejlesztői önértékelés nélkül)"
@@ -110,7 +110,7 @@ jobs:
 
   atnezo:                                      # független átnéző: olvas, és csak az atnezes.md-t írhatja
     needs: [fejleszto, ci-es-vedett]
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.3
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.4
     permissions: { contents: write }
     with:
       agent: atnezo

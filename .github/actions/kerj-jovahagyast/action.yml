@@ -5,12 +5,13 @@
 #   C…: a kártya a szerepkör-csatornába megy.
 # Minden kiküldött (channel, ts) pár a <!-- jovahagyas {…,"uzenetek":[…]} --> jelölőbe kerül; a bot az első érvényes
 # kattintás után mindegyik másolatot lezárja (chat.update). Ha egyik kártya sem ment ki, a lépés hibával áll.
+# lepes = atvetel (v0.4): három gomb – Elfogad (napi kiadásba), Elfogad + azonnali élesítés, Visszadob (blokkolja az élesítést).
 # lepes = kerdes: a kártya a kerdes.json opcióit adja gombként (kerdes:valasz:<id>), a címke var:kerdes.
 name: kerj-jovahagyast
 description: Gombos jóváhagyáskérő (vagy kérdés-) kártya Slackre DM-ben, var:<lepes> címke és audit-jelölő az issue-ra.
 inputs:
   issue:        { description: "Issue száma", required: true }
-  lepes:        { description: "A jóváhagyandó lépés (spec, atnezes, kerdes; később atvetel, kiadas)", required: true }
+  lepes:        { description: "A jóváhagyandó lépés (spec, atnezes, kerdes, atvetel)", required: true }
   jovahagyo:    { description: "Slack U… lista (U1,U2) vagy egy C… csatorna", required: true }
   csatorna:     { description: "Tartalék csatorna (SLACK_CSATORNA), ha a DM nem küldhető", required: false, default: "" }
   artifact_sha: { description: "A jóváhagyás tárgyának változata (commit)", required: true }
@@ -54,6 +55,19 @@ runs:
                     action_id:("kerdes:valasz:" + .id), value:($v + {o:.id} | tojson)}]' <<< "$OPCIOK")
           cim="Kérdés a felderítőtől"
           torzs=$(jq -r '"*Kérdés:* \(.kerdes[0:300])\n" + ([.opciok[] | "• *\(.cimke[0:75])* – \(.kovetkezmeny // "" | .[0:150])"] | join("\n")) + "\n_Alapértelmezett javaslat:_ \(.alapertelmezett // "-")"' <<< "$OPCIOK")
+        elif [ "$LEPES" = "atvetel" ]; then
+          # v0.4: visszateszt az előnézeten. Elfogad = a kiadás elrendelése (napi 07:30 vagy azonnali, ha a jegyen kiadas:azonnali van);
+          # Elfogad + azonnali élesítés = azonnali kiadás (a bot a JOVAHAGYO_KIADAS jogot is ellenőrzi); Visszadob = blokkolja az élesítést.
+          gombok=$(jq -cn --arg v "$ertek" --arg s "${SHA:0:7}" '[
+            { type:"button", style:"primary", text:{ type:"plain_text", text:"Elfogad (napi kiadásba)" }, action_id:"jovahagyas:elfogad", value:$v,
+              confirm:{ title:{type:"plain_text",text:"Átvétel elfogadása"}, text:{type:"mrkdwn",text:("Az előnézeten a `" + $s + "` változatot visszatesztelted, és mehet élesbe a következő kiadással.")},
+                        confirm:{type:"plain_text",text:"Elfogadom"}, deny:{type:"plain_text",text:"Mégse"} } },
+            { type:"button", text:{ type:"plain_text", text:"Elfogad + azonnali élesítés" }, action_id:"jovahagyas:elfogad-azonnal", value:$v,
+              confirm:{ title:{type:"plain_text",text:"Azonnali élesítés"}, text:{type:"mrkdwn",text:("Az elfogadás azonnali éles kiadást indít (`" + $s + "`).")},
+                        confirm:{type:"plain_text",text:"Élesítés"}, deny:{type:"plain_text",text:"Mégse"} } },
+            { type:"button", style:"danger", text:{ type:"plain_text", text:"Visszadob (blokkolja az élesítést)" }, action_id:"jovahagyas:visszadob", value:$v } ]')
+          cim="Átvétel (visszateszt): előnézet"
+          torzs=""
         else
           megerosit="Az elfogadás a \`${SHA:0:7}\` változatra szól."
           [ "$VEDETT" = "true" ] && megerosit=":warning: VÉDETT TERÜLET: a változás kézi mérnöki átnézést igényel. Csak akkor fogadd el, ha a diffet átnézted. $megerosit"

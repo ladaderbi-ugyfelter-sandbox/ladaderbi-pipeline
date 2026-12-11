@@ -1,0 +1,148 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/elonezet.yml – újrahasznosítható workflow (v0.4 „Kiadási lánc”).
+# Ládaderbi – Ügyféltér projekt: előnézet → smoke teszt → átvétel (visszateszt) kérése.
+# Indítja a projekt-repó vékony hívója (pipeline-elonezet.yml): push a main-re (emberi beolvasztás), repository_dispatch
+# (elonezet_inditas – a pipeline beolvasztása után, mert a GITHUB_TOKEN-nel végzett merge nem indít push-workflow-t) vagy kézzel.
+#   1) a vizsgált SHA (bemenet vagy a push SHA-ja) és a hozzá tartozó igény (#N: PR-fej lada/i<N>, „Igény: #N”, vagy „#N:” commit-cím)
+#   2) az előnézeti Worker (ladaderbi-ugyfelter-elonezet) legfeljebb 150 mp-en belül ezt a SHA-t szolgálja → smoke (.pipeline/smoke.yml)
+#   3) commit-státusz: ladaderbi/elonezet-smoke (a kiadas.yml ezt követeli meg)
+#   4) pipeline-igénynél: zöld → <!-- elonezet {…} --> jelölő, átvétel-kártya DM-ben (JOVAHAGYO_ATVETEL || JOVAHAGYO_ALAP),
+#      allapot:atvetelre-var · piros → allapot:emberhez + kiadas:blokkolt (a main-en lévő hibás változat blokkolja a kiadást)
+# A jegy NYITVA marad; az éles Worker érintetlen.
+name: elonezet
+on:
+  workflow_call:
+    inputs:
+      sha:          { type: string, required: false, default: "" }   # üresen: github.sha
+      igeny:        { type: string, required: false, default: "" }   # üresen: a commitból keresi
+      elonezet_url: { type: string, required: true }                 # https://ladaderbi-ugyfelter-elonezet.<aldomain>.workers.dev
+    secrets:
+      SLACK_BOT_TOKEN: { required: false }
+
+permissions:
+  contents: read
+
+jobs:
+  elonezet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: read, issues: write, statuses: write, pull-requests: read }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VESZFEK: ${{ vars.PIPELINE_VESZFEK }}
+      ELONEZET_URL: ${{ inputs.elonezet_url }}
+      SHA_BE: ${{ inputs.sha }}
+      IGENY_BE: ${{ inputs.igeny }}
+      SLACK_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+      CSATORNA: ${{ vars.SLACK_CSATORNA }}
+    steps:
+      - id: b
+        name: "Bemenet, vészfék"
+        run: |
+          set -euo pipefail
+          [ "$VESZFEK" != "true" ] || { echo "::warning::VÉSZFÉK: az előnézeti lánc áll"; echo "fut=nem" >> "$GITHUB_OUTPUT"; exit 0; }
+          sha="${SHA_BE:-$GITHUB_SHA}"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Érvénytelen SHA"; exit 1; }
+          [ -z "$IGENY_BE" ] || [[ "$IGENY_BE" =~ ^[0-9]+$ ]] || { echo "::error::Érvénytelen igényszám"; exit 1; }
+          [[ "$ELONEZET_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "::error::Érvénytelen ELONEZET_URL"; exit 1; }
+          { echo "fut=igen"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+      - if: steps.b.outputs.fut == 'igen'
+        uses: actions/checkout@v4
+        with: { ref: "${{ steps.b.outputs.sha }}", fetch-depth: 0 }
+      - if: steps.b.outputs.fut == 'igen'
+        id: i
+        name: "A változathoz tartozó igény megkeresése"
+        env:
+          SHA: ${{ steps.b.outputs.sha }}
+        run: |
+          set -euo pipefail
+          n="$IGENY_BE"
+          if [ -z "$n" ]; then
+            n=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null)][0] // {} |
+                  ((.head.ref // "" | capture("^lada/i(?<n>[0-9]+)$").n) // (.body // "" | capture("Igény: #(?<n>[0-9]+)").n) // "")' 2>/dev/null || true)
+          fi
+          [ -n "$n" ] || n=$(git log -1 --format=%s "$SHA" | sed -n 's/^#\([0-9][0-9]*\): .*/\1/p')
+          pipeline=nem
+          if [[ "$n" =~ ^[0-9]+$ ]]; then
+            adat=$(gh issue view "$n" --repo "$GITHUB_REPOSITORY" --json state,labels 2>/dev/null || echo '{}')
+            if jq -e '.state == "OPEN" and ([.labels[]?.name | select(startswith("allapot:"))] | length > 0) and (([.labels[]?.name] | index("allapot:stop")) | not)' <<< "$adat" >/dev/null; then
+              pipeline=igen
+              kiadas=$(jq -r 'if ([.labels[].name] | index("kiadas:azonnali")) then "azonnali (az elfogadás után azonnal élesít)" else "napi ('"${{ vars.KIADAS_NAPI_IDO || '07:30' }}"', Budapest)" end' <<< "$adat")
+              echo "kiadas=$kiadas" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          { echo "igeny=${n:-}"; echo "pipeline=$pipeline"; } >> "$GITHUB_OUTPUT"
+          echo "### Előnézet: \`${SHA:0:7}\` · igény: ${n:-–} (pipeline: $pipeline)" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.b.outputs.fut == 'igen'
+        id: s
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/smoke@v0.4
+        with:
+          url: ${{ inputs.elonezet_url }}
+          kornyezet: elonezet
+          sha: ${{ steps.b.outputs.sha }}
+      - if: steps.b.outputs.fut == 'igen'
+        name: "Commit-státusz: ladaderbi/elonezet-smoke"
+        env:
+          SHA: ${{ steps.b.outputs.sha }}
+          OK: ${{ steps.s.outputs.ok }}
+        run: |
+          set -euo pipefail
+          allapot=failure; leiras="Előnézeti smoke piros"; [ "$OK" = "igen" ] && { allapot=success; leiras="Előnézeti smoke zöld"; }
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$allapot" -f context="ladaderbi/elonezet-smoke" \
+            -f description="$leiras" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+      # --- zöld + pipeline-igény: jelölő, átvétel-kártya, allapot:atvetelre-var ---
+      - if: steps.b.outputs.fut == 'igen' && steps.s.outputs.ok == 'igen' && steps.i.outputs.pipeline == 'igen'
+        name: "Előnézet-jelölő az igényen"
+        env:
+          N: ${{ steps.i.outputs.igeny }}
+          SHA: ${{ steps.b.outputs.sha }}
+          JELENTES: ${{ steps.s.outputs.jelentes }}
+        run: |
+          gh issue comment "$N" --repo "$GITHUB_REPOSITORY" --body "**Előnézet:** $ELONEZET_URL · változat \`${SHA:0:7}\` · smoke zöld
+          $JELENTES
+          <!-- elonezet $(jq -cn --arg s "$SHA" '{sha:$s,smoke:"zold"}') -->"
+      - if: steps.b.outputs.fut == 'igen' && steps.s.outputs.ok == 'igen' && steps.i.outputs.pipeline == 'igen'
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.4
+        with:
+          issue: ${{ steps.i.outputs.igeny }}
+          lepes: atvetel
+          jovahagyo: ${{ vars.JOVAHAGYO_ATVETEL || vars.JOVAHAGYO_ALAP }}
+          csatorna: ${{ vars.SLACK_CSATORNA }}
+          artifact_sha: ${{ steps.b.outputs.sha }}
+          osszefoglalo: "Az előnézeten (tesztkörnyezet) kipróbálható a változás; a smoke teszt zöld. Elfogadás = a kiadás elrendelése."
+          extra_info: "*Előnézet:* <${{ inputs.elonezet_url }}|${{ inputs.elonezet_url }}>\n*Kiadási mód:* ${{ steps.i.outputs.kiadas }}"
+          link: ${{ inputs.elonezet_url }}
+          slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
+          github_token: ${{ github.token }}
+      - if: steps.b.outputs.fut == 'igen' && steps.s.outputs.ok == 'igen' && steps.i.outputs.pipeline == 'igen'
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.4
+        with:
+          issue: ${{ steps.i.outputs.igeny }}
+          allapot: atvetelre-var
+          megjegyzes: "Előnézet kész, smoke zöld (`${{ steps.b.outputs.sha }}`): ${{ inputs.elonezet_url }} · átvétel (visszateszt) kérve Slacken."
+          elonezet_url: ${{ inputs.elonezet_url }}
+          token: ${{ github.token }}
+          slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
+          csatorna: ${{ vars.SLACK_CSATORNA }}
+      # --- piros: a hibás változat a main-en van → blokkolja a kiadást ---
+      - if: steps.b.outputs.fut == 'igen' && steps.s.outputs.ok != 'igen' && steps.i.outputs.pipeline == 'igen'
+        run: gh issue edit "${{ steps.i.outputs.igeny }}" --repo "$GITHUB_REPOSITORY" --add-label "kiadas:blokkolt"
+      - if: steps.b.outputs.fut == 'igen' && steps.s.outputs.ok != 'igen' && steps.i.outputs.pipeline == 'igen'
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.4
+        with:
+          issue: ${{ steps.i.outputs.igeny }}
+          allapot: emberhez
+          megjegyzes: "Az előnézeti smoke teszt PIROS (`${{ steps.b.outputs.sha }}`), az éles érintetlen; a kiadás blokkolva (`kiadas:blokkolt`), amíg javítás vagy revert rendezi. ${{ steps.s.outputs.jelentes }}"
+          elonezet_url: ${{ inputs.elonezet_url }}
+          token: ${{ github.token }}
+          slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
+          csatorna: ${{ vars.SLACK_CSATORNA }}
+      - if: steps.b.outputs.fut == 'igen' && steps.s.outputs.ok != 'igen' && steps.i.outputs.pipeline != 'igen' && env.SLACK_TOKEN != ''
+        name: "Slack: piros előnézet egy nem pipeline-commiton"
+        env:
+          SHA: ${{ steps.b.outputs.sha }}
+        run: |
+          [[ "$CSATORNA" =~ ^[CDGU][A-Z0-9]+$ ]] || exit 0
+          jq -n --arg c "$CSATORNA" --arg x ":red_circle: Előnézeti smoke PIROS a fő ág \`${SHA:0:7}\` változatán ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Az éles érintetlen; ez a változat nem adható ki." '{channel:$c, text:$x}' \
+            | curl -sS --max-time 20 https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" -H "Content-Type: application/json; charset=utf-8" --data @- >/dev/null || true
+      - if: steps.b.outputs.fut == 'igen' && steps.s.outputs.ok != 'igen'
+        run: 'echo "::error::Az előnézeti smoke teszt piros"; exit 1'

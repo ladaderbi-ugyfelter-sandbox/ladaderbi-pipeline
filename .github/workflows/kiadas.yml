@@ -1,0 +1,267 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/kiadas.yml – újrahasznosítható workflow (v0.4 „Kiadási lánc”).
+# Ládaderbi – Ügyféltér projekt: éles kiadás. A projekt-repó vékony hívója (pipeline-kiadas.yml) indítja, globális
+# `concurrency: kiadas` csoportban: (1) napi ütemezés (KIADAS_NAPI_IDO, alap 07:30 Europe/Budapest), (2) repository_dispatch
+# kiadas_inditas (Slack /kiadas azonnal, vagy az átvétel „Elfogad + azonnali élesítés” gombja), (3) kézi workflow_dispatch.
+#
+# Az éles hivatkozás egyetlen forrása a projekt-repó „eles” git címkéje (előző: „eles-elozo”); a mozgatáshoz a GITHUB_TOKEN elég
+# (contents: write), új titok nem kell. Az éles Worker (ladaderbi-ugyfelter-demo) ezt olvassa, KV-ban (KIADAS_KV) gyorsítótárazza.
+# Opcionális: CLOUDFLARE_API_TOKEN titok + CLOUDFLARE_ACCOUNT_ID és CF_KV_NAMESPACE_ID változó esetén a KV-ba is ír (igények, kiadó).
+#
+# Kapuk (zárt irány): vészfék · nyitott kiadas:blokkolt / allapot:atvetel-visszadobva jegy → MEGÁLL (Slack-értesítés) ·
+# a kiadandó SHA a main legmagasabb olyan commitja az „eles” óta, amely előtt minden pipeline-commit átvett (lineáris main) ·
+# a cél-SHA ladaderbi/elonezet-smoke státusza zöld · éles smoke piros → automatikus visszaállítás + allapot:emberhez + kiadas:blokkolt.
+# Siker: a jegyek allapot:eles, lezárva, <!-- kiadas {…} --> jelölő, release-ÉÉÉÉ-HH-NN címke, Slack-összefoglaló. Üres napi futás: csendes.
+name: kiadas
+on:
+  workflow_call:
+    inputs:
+      mod:       { type: string, required: false, default: "napi" }    # napi | azonnali
+      igeny:     { type: string, required: false, default: "" }        # azonnalinál: legfeljebb eddig a jegyig
+      sha:       { type: string, required: false, default: "" }        # kézi: pontosan ez a main-beli változat
+      kero:      { type: string, required: false, default: "" }        # Slack U… vagy GitHub-felhasználó (audit)
+      forras:    { type: string, required: false, default: "kezi" }    # utemezett | slack | atvetel | kezi
+      utemezett: { type: string, required: false, default: "false" }   # "true": időablak-ellenőrzés
+      eles_url:  { type: string, required: true }                      # https://ladaderbi-ugyfelter-demo.<aldomain>.workers.dev
+    secrets:
+      SLACK_BOT_TOKEN:      { required: false }
+      CLOUDFLARE_API_TOKEN: { required: false }
+
+permissions:
+  contents: read
+
+jobs:
+  kiadas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: { contents: write, issues: write, statuses: read }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VESZFEK: ${{ vars.PIPELINE_VESZFEK }}
+      MOD: ${{ inputs.mod }}
+      IGENY_BE: ${{ inputs.igeny }}
+      SHA_BE: ${{ inputs.sha }}
+      KERO: ${{ inputs.kero }}
+      FORRAS: ${{ inputs.forras }}
+      UTEMEZETT: ${{ inputs.utemezett }}
+      ELES_URL: ${{ inputs.eles_url }}
+      NAPI_IDO: ${{ vars.KIADAS_NAPI_IDO || '07:30' }}
+      NAPOK: ${{ vars.KIADAS_NAPOK || '1-7' }}
+      SLACK_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+      CSATORNA: ${{ vars.SLACK_CSATORNA }}
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CF_KV: ${{ vars.CF_KV_NAMESPACE_ID }}
+    steps:
+      - id: e
+        name: "Bemenet, vészfék, napi időablak"
+        run: |
+          set -euo pipefail
+          [ "$VESZFEK" != "true" ] || { echo "::warning::VÉSZFÉK: nincs kiadás"; echo "fut=nem" >> "$GITHUB_OUTPUT"; exit 0; }
+          [[ "$MOD" =~ ^(napi|azonnali)$ ]] || { echo "::error::Érvénytelen mód: $MOD"; exit 1; }
+          [ -z "$IGENY_BE" ] || [[ "$IGENY_BE" =~ ^[0-9]+$ ]] || { echo "::error::Érvénytelen igényszám"; exit 1; }
+          [ -z "$SHA_BE" ] || [[ "$SHA_BE" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::Érvénytelen SHA"; exit 1; }
+          [[ "$ELES_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "::error::Érvénytelen ELES_URL"; exit 1; }
+          if [ "$UTEMEZETT" = "true" ]; then
+            # A GitHub cron UTC-ben fut és késhet: két cron-sor (CET/CEST), és itt ±20 perces ablak a budapesti időhöz
+            most=$(TZ=Europe/Budapest date +%H:%M); nap=$(TZ=Europe/Budapest date +%u)
+            [[ "$NAPI_IDO" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || NAPI_IDO="07:30"
+            d=$(( ( $(date -d "$most" +%s) - $(date -d "$NAPI_IDO" +%s) ) / 60 )); d=${d#-}
+            nap_ok=nem; IFS=',' read -ra R <<< "$NAPOK"; for r in "${R[@]}"; do a=${r%-*}; b=${r#*-}; [ "$nap" -ge "$a" ] && [ "$nap" -le "$b" ] && nap_ok=igen; done
+            if [ "$d" -gt 20 ] || [ "$nap_ok" != "igen" ]; then
+              echo "Ütemezett futás az ablakon kívül ($most, nap: $nap; ablak: $NAPI_IDO ±20 perc, napok: $NAPOK): kihagyva." >> "$GITHUB_STEP_SUMMARY"
+              echo "fut=nem" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          echo "fut=igen" >> "$GITHUB_OUTPUT"
+      - if: steps.e.outputs.fut == 'igen'
+        uses: actions/checkout@v4
+        with: { ref: main, fetch-depth: 0 }
+      - if: steps.e.outputs.fut == 'igen'
+        id: k
+        name: "Blokkolók és a kiadandó változat (lineáris main, átvett commitok)"
+        run: |
+          set -euo pipefail
+          R="$GITHUB_REPOSITORY"
+          regi=$(gh api "repos/$R/git/ref/tags/eles" --jq '.object.sha' 2>/dev/null || true)
+          [[ "$regi" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Nincs eles címke a repón (első kiadás előtt kézzel kell létrehozni)"; exit 1; }
+          regi_elozo=$(gh api "repos/$R/git/ref/tags/eles-elozo" --jq '.object.sha' 2>/dev/null || echo "$regi")
+          # 1) blokkolók (zárt irány)
+          blokk=$(gh issue list --repo "$R" --state open --limit 200 --json number,title,labels \
+                  --jq '[.[] | select([.labels[].name] | (index("kiadas:blokkolt") or index("allapot:atvetel-visszadobva"))) | "#\(.number) \(.title)"] | join("; ")')
+          echo "regi=$regi" >> "$GITHUB_OUTPUT"; echo "regi_elozo=$regi_elozo" >> "$GITHUB_OUTPUT"
+          if [ -n "$blokk" ]; then echo "blokk=$blokk" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # 2) nyitott pipeline-jegyek és jelölőik
+          : > "$RUNNER_TEMP/jegyek.jsonl"
+          for n in $(gh issue list --repo "$R" --state open --limit 200 --json number,labels --jq '.[] | select([.labels[].name | select(startswith("allapot:"))] | length > 0) | .number'); do
+            gh api "repos/$R/issues/$n/comments" --paginate --jq '.[].body' > "$RUNNER_TEMP/k.txt" || true
+            cimkek=$(gh issue view "$n" --repo "$R" --json labels --jq '[.labels[].name]')
+            python3 - "$n" "$cimkek" "$RUNNER_TEMP/k.txt" >> "$RUNNER_TEMP/jegyek.jsonl" <<'PY'
+          import json, re, sys
+          n, cimkek, f = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
+          t = open(f, encoding="utf-8").read()
+          def jel(nev):
+              ki = []
+              for m in re.finditer(r"<!-- " + nev + r" (\{.*?\}) -->", t):
+                  try: ki.append(json.loads(m.group(1)))
+                  except Exception: pass
+              return ki
+          shak = {j.get("sha") for j in jel("beolvasztva") + jel("elonezet")} | {j.get("sha") for j in jel("jovahagyas") if j.get("lepes") == "atvetel"}
+          atvett = [j.get("sha") for j in jel("atvetel")]
+          print(json.dumps({"n": int(n), "cimkek": cimkek, "shak": sorted(s for s in shak if s), "atvett": atvett[-1] if atvett else "",
+                            "feloldva": sorted({j.get("sha") for j in jel("feloldva") if j.get("sha")})}))
+          PY
+          done
+          # 3) a commit-sor bejárása az „eles” óta (legrégebbitől)
+          git rev-list --reverse --first-parent "$regi..origin/main" > "$RUNNER_TEMP/commitok.txt"
+          sha_be=""; [ -z "$SHA_BE" ] || sha_be=$(git rev-parse --verify -q "$SHA_BE^{commit}" || true)
+          if [ -n "$SHA_BE" ] && ! { [ -n "$sha_be" ] && grep -qx "$sha_be" "$RUNNER_TEMP/commitok.txt"; }; then
+            echo "::error::A megadott SHA nem a main eles címke utáni commitja"; exit 1; fi
+          python3 - "$RUNNER_TEMP/jegyek.jsonl" "$RUNNER_TEMP/commitok.txt" "$sha_be" "$IGENY_BE" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, sys
+          jegyek = [json.loads(s) for s in open(sys.argv[1], encoding="utf-8") if s.strip()]
+          commitok = [s.strip() for s in open(sys.argv[2]) if s.strip()]
+          sha_be, igeny_be = sys.argv[3], sys.argv[4]
+          sha2jegy = {}
+          for j in jegyek:
+              for s in j["shak"]: sha2jegy[s] = j
+          cel, kiadott, megallt = "", [], ""
+          cel_igeny = ""
+          if igeny_be:
+              j = next((x for x in jegyek if str(x["n"]) == igeny_be), None)
+              if j and "allapot:kiadasra-var" in j["cimkek"] and j["atvett"]: cel_igeny = j["atvett"]
+          fuggo = []
+          for c in commitok:
+              j = sha2jegy.get(c)
+              if j:
+                  if "allapot:kiadasra-var" in j["cimkek"] and j["atvett"] == c and "allapot:stop" not in j["cimkek"]:
+                      fuggo.append(j["n"])
+                      if not sha_be and not cel_igeny: cel, kiadott = c, list(fuggo)
+                  elif c in j["feloldva"]:
+                      pass
+                  else:
+                      megallt = f"#{j['n']} ({'/'.join(x for x in j['cimkek'] if x.startswith('allapot:'))}, {c[:7]})"
+                      break
+              if sha_be and c == sha_be: cel, kiadott = c, list(fuggo); break
+              if cel_igeny and c == cel_igeny: cel, kiadott = c, list(fuggo); break
+          print(f"cel={cel}")
+          print(f"igenyek={' '.join(str(x) for x in dict.fromkeys(kiadott))}")
+          print(f"megallt={megallt}")
+          PY
+      - if: steps.e.outputs.fut == 'igen' && steps.k.outputs.blokk != ''
+        name: "Blokkolt kiadás: MEGÁLL (zárt irány) + Slack"
+        env:
+          BLOKK: ${{ steps.k.outputs.blokk }}
+        run: |
+          echo "### Kiadás blokkolva: $BLOKK" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$SLACK_TOKEN" ] && [[ "$CSATORNA" =~ ^[CDGU][A-Z0-9]+$ ]]; then
+            jq -n --arg c "$CSATORNA" --arg x ":no_entry: *Kiadás ($MOD) nem indult:* blokkoló jegy(ek): $BLOKK. Feloldás: javítás vagy revert után \`/kiadas felold #N\`." '{channel:$c, text:$x}' \
+              | curl -sS --max-time 20 https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" -H "Content-Type: application/json; charset=utf-8" --data @- >/dev/null || true
+          fi
+          echo "::error::A kiadás blokkolva: $BLOKK"; exit 1
+      - if: steps.e.outputs.fut == 'igen' && steps.k.outputs.blokk == '' && steps.k.outputs.cel == ''
+        name: "Nincs kiadható változat"
+        env:
+          MEGALLT: ${{ steps.k.outputs.megallt }}
+        run: |
+          echo "### Nincs kiadható változat ($MOD).${MEGALLT:+ Átvételre vár: $MEGALLT}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$MOD" = "azonnali" ] && [ -n "$SLACK_TOKEN" ] && [[ "$CSATORNA" =~ ^[CDGU][A-Z0-9]+$ ]]; then
+            jq -n --arg c "$CSATORNA" --arg x ":information_source: Azonnali kiadás: nincs kiadható (átvett) változat.${MEGALLT:+ Előbb ennek kell átvételen átmennie: $MEGALLT}" '{channel:$c, text:$x}' \
+              | curl -sS --max-time 20 https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" -H "Content-Type: application/json; charset=utf-8" --data @- >/dev/null || true
+          fi
+      - if: steps.k.outputs.cel != ''
+        id: m
+        name: "Előnézeti smoke ellenőrzése, az „eles” címke mozgatása, release-címke"
+        env:
+          CEL: ${{ steps.k.outputs.cel }}
+          REGI: ${{ steps.k.outputs.regi }}
+          IGENYEK: ${{ steps.k.outputs.igenyek }}
+        run: |
+          set -euo pipefail
+          R="$GITHUB_REPOSITORY"
+          st=$(gh api "repos/$R/commits/$CEL/statuses" --jq '[.[] | select(.context == "ladaderbi/elonezet-smoke")][0].state // ""')
+          [ "$st" = "success" ] || { echo "::error::A cél-változat (${CEL:0:7}) előnézeti smoke státusza nem zöld ($st)"; exit 1; }
+          cimke() { if gh api "repos/$R/git/ref/tags/$1" >/dev/null 2>&1; then gh api -X PATCH "repos/$R/git/refs/tags/$1" -f sha="$2" -F force=true >/dev/null
+                    else gh api -X POST "repos/$R/git/refs" -f ref="refs/tags/$1" -f sha="$2" >/dev/null; fi; }
+          cimke eles-elozo "$REGI"
+          cimke eles "$CEL"
+          alap="release-$(TZ=Europe/Budapest date +%F)"; [ "$MOD" = "azonnali" ] && alap+="-$(TZ=Europe/Budapest date +%H%M)"
+          rel="$alap"; i=2; while gh api "repos/$R/git/ref/tags/$rel" >/dev/null 2>&1; do rel="$alap-$i"; i=$((i+1)); done
+          gh api -X POST "repos/$R/git/refs" -f ref="refs/tags/$rel" -f sha="$CEL" >/dev/null || echo "::warning::A release-címke nem jött létre"
+          echo "release=$rel" >> "$GITHUB_OUTPUT"
+          if [ -n "$CF_TOKEN" ] && [ -n "$CF_ACCOUNT" ] && [ -n "$CF_KV" ]; then   # opcionális: gazdagabb éles állapot a KV-ban
+            jq -cn --arg e "$CEL" --arg z "$REGI" --arg f "$(date -u +%FT%TZ)" --arg i "$IGENYEK" --arg k "${KERO:-$GITHUB_ACTOR}" --arg r "$rel" --arg m "$MOD" \
+              '{eles_sha:$e, elozo_sha:$z, frissitve:$f, igenyek:($i|split(" ")|map(select(.!=""))), kiado:$k, cimke:$r, mod:$m, forras:"kv"}' \
+              | curl -fsS -X PUT "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/storage/kv/namespaces/$CF_KV/values/eles" \
+                  -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: text/plain" --data-binary @- >/dev/null || echo "::warning::A KV-írás nem sikerült (a címke a forrás, az éles így is frissül)"
+          fi
+          echo "### Élesítés: \`${REGI:0:7}\` → \`${CEL:0:7}\` ($rel), jegyek: ${IGENYEK:-–}" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.m.outcome == 'success'
+        id: s
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/smoke@v0.4
+        with:
+          url: ${{ inputs.eles_url }}
+          kornyezet: eles
+          sha: ${{ steps.k.outputs.cel }}
+          varakozas_mp: "180"
+      - if: steps.m.outcome == 'success' && steps.s.outputs.ok != 'igen'
+        name: "Éles smoke PIROS: automatikus visszaállítás"
+        env:
+          REGI: ${{ steps.k.outputs.regi }}
+          REGI_ELOZO: ${{ steps.k.outputs.regi_elozo }}
+          REL: ${{ steps.m.outputs.release }}
+          IGENYEK: ${{ steps.k.outputs.igenyek }}
+          JELENTES: ${{ steps.s.outputs.jelentes }}
+        run: |
+          set -uo pipefail
+          R="$GITHUB_REPOSITORY"
+          gh api -X PATCH "repos/$R/git/refs/tags/eles" -f sha="$REGI" -F force=true >/dev/null
+          gh api -X PATCH "repos/$R/git/refs/tags/eles-elozo" -f sha="$REGI_ELOZO" -F force=true >/dev/null
+          [ -z "$REL" ] || gh api -X DELETE "repos/$R/git/refs/tags/$REL" >/dev/null || true
+          for n in $IGENYEK; do
+            gh issue edit "$n" --repo "$R" --add-label "allapot:emberhez" --add-label "kiadas:blokkolt" --remove-label "allapot:kiadasra-var" >/dev/null || true
+            gh issue comment "$n" --repo "$R" --body "**Éles smoke PIROS** – automatikus visszaállítás \`${REGI:0:7}\`-re; a kiadás blokkolva.
+          $JELENTES" >/dev/null || true
+          done
+          if [ -n "$SLACK_TOKEN" ] && [[ "$CSATORNA" =~ ^[CDGU][A-Z0-9]+$ ]]; then
+            jq -n --arg c "$CSATORNA" --arg x ":rotating_light: *Éles smoke PIROS* – az éles automatikusan visszaállt (\`${REGI:0:7}\`). Érintett jegyek: ${IGENYEK:-–}. Futás: $GITHUB_SERVER_URL/$R/actions/runs/$GITHUB_RUN_ID" '{channel:$c, text:$x}' \
+              | curl -sS --max-time 20 https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" -H "Content-Type: application/json; charset=utf-8" --data @- >/dev/null || true
+          fi
+          echo "::error::Az éles smoke teszt piros: visszaállítva"; exit 1
+      - if: steps.m.outcome == 'success' && steps.s.outputs.ok == 'igen' && steps.k.outputs.igenyek != ''
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.4
+        with:
+          issue: ${{ steps.k.outputs.igenyek }}
+          allapot: eles
+          megjegyzes: "Élesítve (${{ inputs.mod }}, `${{ steps.m.outputs.release }}`, változat `${{ steps.k.outputs.cel }}`): ${{ inputs.eles_url }} · éles smoke zöld."
+          elonezet_url: ${{ inputs.eles_url }}
+          token: ${{ github.token }}
+          slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
+          csatorna: ${{ vars.SLACK_CSATORNA }}
+      - if: steps.m.outcome == 'success' && steps.s.outputs.ok == 'igen'
+        name: "Jegyek lezárása, audit-jelölő, Slack-összefoglaló"
+        env:
+          CEL: ${{ steps.k.outputs.cel }}
+          REGI: ${{ steps.k.outputs.regi }}
+          REL: ${{ steps.m.outputs.release }}
+          IGENYEK: ${{ steps.k.outputs.igenyek }}
+        run: |
+          set -uo pipefail
+          R="$GITHUB_REPOSITORY"; kero="${KERO:-$GITHUB_ACTOR}"
+          lista=""
+          for n in $IGENYEK; do
+            gh issue edit "$n" --repo "$R" --remove-label "kiadas:azonnali" >/dev/null 2>&1 || true
+            gh issue close "$n" --repo "$R" --reason completed --comment "Élesítve: $ELES_URL (\`$REL\`).
+          <!-- kiadas $(jq -cn --arg m "$MOD" --arg s "$CEL" --arg c "$REL" --arg k "$kero" --arg f "$FORRAS" '{mod:$m,sha:$s,cimke:$c,kero:$k,forras:$f}') -->" >/dev/null || true
+            cim=$(gh issue view "$n" --repo "$R" --json title --jq .title | head -c 80)
+            lista+="• <$GITHUB_SERVER_URL/$R/issues/$n|#$n · $cim>"$'\n'
+          done
+          if [ -n "$SLACK_TOKEN" ] && [[ "$CSATORNA" =~ ^[CDGU][A-Z0-9]+$ ]]; then
+            kerotxt="$kero"; [[ "$kero" =~ ^U[A-Z0-9]+$ ]] && kerotxt="<@$kero>"
+            szoveg=":rocket: *Éles kiadás kész* (${MOD}, \`$REL\`, kérte: $kerotxt)
+          *Változat:* \`${REGI:0:7}\` → \`${CEL:0:7}\` · éles smoke zöld
+          ${lista:-_(pipeline-jegy nélküli változások)_}
+          *Éles:* <$ELES_URL|$ELES_URL>"
+            jq -n --arg c "$CSATORNA" --arg x "$szoveg" '{channel:$c, text:$x}' \
+              | curl -sS --max-time 20 https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" -H "Content-Type: application/json; charset=utf-8" --data @- >/dev/null || true
+          fi
+          echo "### Éles kiadás kész: $REL (\`${CEL:0:7}\`)" >> "$GITHUB_STEP_SUMMARY"

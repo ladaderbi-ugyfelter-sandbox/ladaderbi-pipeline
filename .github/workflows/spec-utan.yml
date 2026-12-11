@@ -74,7 +74,7 @@ jobs:
           echo "kerdes=$kerdes" >> "$GITHUB_OUTPUT"
       - id: v
         name: "Védett-kapu az érintett fájlok listájára (csak útvonal, AI nélkül)"
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/vedett-kapu@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/vedett-kapu@v0.4
         with:
           issue: ${{ inputs.igeny }}
           token: ${{ github.token }}
@@ -88,7 +88,7 @@ jobs:
       - id: i
         name: "Injekció-kapu (1. lépés, gépi) – csak tipus:hiba gyorsítósáv-jelöltnél"
         if: inputs.tipus == 'hiba' && inputs.gyorsitosav == 'true' && steps.q.outputs.kerdes == 'nincs'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/injekcio-kapu@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/injekcio-kapu@v0.4
         with:
           issue: ${{ inputs.igeny }}
           token: ${{ github.token }}
@@ -144,7 +144,7 @@ jobs:
   biztonsagi:                                  # 2. lépés: külön biztonsági ellenőr (AI), csak tiszta gépi kapu után
     needs: elemzes
     if: needs.elemzes.outputs.ut == 'biztonsag'
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.3
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.4
     permissions: { contents: write }
     with:
       agent: biztonsagi-ellenor
@@ -203,7 +203,7 @@ jobs:
           if [ "$ut" = "kerdes" ]; then { echo "kerdes<<K_VEGE"; jq -c . "lada/i${IGENY}/kerdes.json"; echo "K_VEGE"; } >> "$GITHUB_OUTPUT"; fi
       # --- 1) kérdés ---
       - if: steps.b.outputs.ut == 'kerdes'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.4
         with:
           issue: ${{ inputs.igeny }}
           lepes: kerdes
@@ -215,7 +215,7 @@ jobs:
           slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
           github_token: ${{ github.token }}
       - if: steps.b.outputs.ut == 'kerdes'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.4
         with: { issue: "${{ inputs.igeny }}", allapot: kerdesre-var, megjegyzes: "A felderítő kérdést tett fel; a válaszig a folyamat áll.", token: "${{ github.token }}", slack_token: "${{ secrets.SLACK_BOT_TOKEN }}", csatorna: "${{ vars.SLACK_CSATORNA }}" }
       # --- 2) gyorsítósáv ---
       - if: steps.b.outputs.ut == 'gyorsitosav'
@@ -229,18 +229,18 @@ jobs:
           jq -n --arg n "$IGENY" --arg s "$FEJ" '{event_type:"jovahagyas_megerkezett", client_payload:{jovahagyas:{igeny:$n, lepes:"spec", eredmeny:"elfogad", artifact_sha:$s, megjegyzes:"automatikus"}}}' \
             | gh api "repos/$GITHUB_REPOSITORY/dispatches" --input - 
       - if: steps.b.outputs.ut == 'gyorsitosav'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.4
         with: { issue: "${{ inputs.igeny }}", allapot: spec-elfogadva, megjegyzes: "Gyorsítósáv: a spec automatikusan elfogadva (tipus:hiba); a fejlesztő ügynök indul.", token: "${{ github.token }}", slack_token: "${{ secrets.SLACK_BOT_TOKEN }}", csatorna: "${{ vars.SLACK_CSATORNA }}" }
       # --- 3) erős injekció-találat ---
       - if: steps.b.outputs.ut == 'emberhez'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/atado-jegyzet@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/atado-jegyzet@v0.4
         with: { issue: "${{ inputs.igeny }}", ok: "Injekció-kapu: ${{ steps.b.outputs.ok }}", token: "${{ github.token }}" }
       - if: steps.b.outputs.ut == 'emberhez'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.4
         with: { issue: "${{ inputs.igeny }}", allapot: emberhez, megjegyzes: "Injekció-kapu: ${{ steps.b.outputs.ok }}. A folyamat áll, ember nézze meg.", token: "${{ github.token }}", slack_token: "${{ secrets.SLACK_BOT_TOKEN }}", csatorna: "${{ vars.SLACK_CSATORNA }}" }
       # --- 4) spec jóváhagyás (DM) ---
       - if: steps.b.outputs.ut == 'spec'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.4
         with:
           issue: ${{ inputs.igeny }}
           lepes: spec
@@ -253,5 +253,5 @@ jobs:
           slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
           github_token: ${{ github.token }}
       - if: steps.b.outputs.ut == 'spec'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.4
         with: { issue: "${{ inputs.igeny }}", allapot: jovahagyasra-var, megjegyzes: "Spec jóváhagyás kérve Slacken (DM); válaszig a folyamat áll.${{ inputs.megjegyzes_volt }}", token: "${{ github.token }}", slack_token: "${{ secrets.SLACK_BOT_TOKEN }}", csatorna: "${{ vars.SLACK_CSATORNA }}" }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Élő Slack-állapotkártya (v0.3): igényenként egy fő üzenet a közös csatornában + mérföldkövek a szálában.
+# Élő Slack-állapotkártya (v0.3; v0.4: előnézet / átvétel / kiadás állapotai): igényenként egy fő üzenet a közös csatornában + mérföldkövek a szálában.
 # Jelölő az issue-n: <!-- slack-kartya {"channel":"C…","ts":"…"} -->. Fail-soft: minden hiba csak figyelmeztetés.
 # Env: GH_TOKEN, GH_REPO, SLACK_TOKEN, CSATORNA, MEGJ, MERFOLDKO, PR_URL, ELONEZET_URL, VESZFEK
 set -uo pipefail
@@ -15,6 +15,7 @@ tipus=$(jq -r '[.labels[].name | select(startswith("tipus:")) | sub("tipus:";"")
 kiadas=$(jq -r 'if ([.labels[].name] | index("kiadas:azonnali")) then "azonnali" else "napi" end' <<< "$adat")
 var=$(jq -r '[.labels[].name | select(startswith("var:")) | sub("var:";"")] | first // ""' <<< "$adat")
 vedett=$(jq -r 'if ([.labels[].name] | index("kockazat:vedett")) then " · :warning: védett terület" else "" end' <<< "$adat")
+blokk=$(jq -r 'if ([.labels[].name] | index("kiadas:blokkolt")) then " · :no_entry: kiadás blokkolva" else "" end' <<< "$adat")
 jelolo=$(jq -r '[.comments[].body | capture("<!-- slack-kartya (?<j>\\{[^}]*\\}) -->").j] | last // ""' <<< "$adat")
 kire="–"
 if [ -n "$var" ]; then
@@ -24,9 +25,9 @@ fi
 [ -n "$PR_URL" ] || PR_URL=$(gh pr list --head "lada/i$issue" --state all --json url --jq '.[0].url // ""' 2>/dev/null || true)
 linkek="<$url|Issue>"; [ -n "$PR_URL" ] && linkek+=" · <$PR_URL|PR>"; [ -n "$ELONEZET_URL" ] && linkek+=" · <$ELONEZET_URL|Előnézet>"
 ido=$(TZ=Europe/Budapest date '+%Y-%m-%d %H:%M')
-case "$uj" in kesz) ikon=":white_check_mark:";; emberhez|visszadobva|stop) ikon=":red_circle:";; jovahagyasra-var|kerdesre-var) ikon=":hourglass_flowing_sand:";; *) ikon=":large_blue_circle:";; esac
+case "$uj" in kesz|eles) ikon=":white_check_mark:";; emberhez|visszadobva|stop|atvetel-visszadobva) ikon=":red_circle:";; jovahagyasra-var|kerdesre-var|atvetelre-var|kiadasra-var) ikon=":hourglass_flowing_sand:";; elonezeten) ikon=":eyes:";; *) ikon=":large_blue_circle:";; esac
 szoveg="$ikon *<$url|#$issue · $cim>*
-*Állapot:* \`allapot:$uj\` · *Típus:* $tipus · *Kiadás:* $kiadas$vedett
+*Állapot:* \`allapot:$uj\` · *Típus:* $tipus · *Kiadás:* $kiadas$vedett$blokk
 *Kire vár:* $kire
 $linkek
 _Frissítve: $ido (Budapest)_"
