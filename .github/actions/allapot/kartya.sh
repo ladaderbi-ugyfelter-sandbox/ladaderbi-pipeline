@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Élő Slack-állapotkártya (v0.3; v0.4: előnézet / átvétel / kiadás állapotai): igényenként egy fő üzenet a közös csatornában + mérföldkövek a szálában.
 # Jelölő az issue-n: <!-- slack-kartya {"channel":"C…","ts":"…"} -->. Fail-soft: minden hiba csak figyelmeztetés.
-# Env: GH_TOKEN, GH_REPO, SLACK_TOKEN, CSATORNA, MEGJ, MERFOLDKO, PR_URL, ELONEZET_URL, VESZFEK
+# Env: GH_TOKEN, GH_REPO, SLACK_TOKEN, CSATORNA, MEGJ, MERFOLDKO, PR_URL, ELONEZET_URL; VESZFEK a hívó job env-jéből (composite actionben nincs vars)
 set -uo pipefail
 issue="$1"; uj="$2"
 [ -n "${SLACK_TOKEN:-}" ] && [[ "${CSATORNA:-}" =~ ^[CDGU][A-Z0-9]+$ ]] || exit 0

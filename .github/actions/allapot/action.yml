@@ -29,7 +29,6 @@ runs:
         MERFOLDKO: ${{ inputs.merfoldko }}
         PR_URL: ${{ inputs.pr_url }}
         ELONEZET_URL: ${{ inputs.elonezet_url }}
-        VESZFEK: ${{ vars.PIPELINE_VESZFEK }}
       run: |
         for n in $ISSUE; do
           "${{ github.action_path }}/allapot.sh" "$n" "$ALLAPOT" "$MEGJ"
