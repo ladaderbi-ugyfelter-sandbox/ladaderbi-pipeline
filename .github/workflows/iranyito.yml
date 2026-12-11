@@ -1,6 +1,6 @@
 # ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/iranyito.yml (+ vékony, ütemezett hívó a projekt-repóban: pipeline-iranyito.yml).
 # Az Irányító program, nem MI: negyedóránként végignézi a ládákat.
-# (1) Függő jóváhagyásokra emlékeztet (óránként legfeljebb egyszer), (2) a határidő lejártakor jelez. Az újraküldés a 2. fázisban jön.
+# (1) Függő jóváhagyásokra és kérdésekre (v0.3) emlékeztet, minden DM-példány szálában (óránként legfeljebb egyszer), (2) a határidő lejártakor jelez. Az újraküldés a 2. fázisban jön.
 # Soha nem fogad el semmit: a határidő lejárta után a láda "emberhez" kerül és áll.
 # Megjegyzés: a GitHub ütemezett futásai késhetnek, és csak az alapértelmezett ágról indulnak.
 name: iranyito
@@ -26,22 +26,26 @@ jobs:
       - name: "Függő jóváhagyások: emlékeztető, határidő"
         if: env.ALL != '1'
         run: |
-          gh issue list --repo "$GITHUB_REPOSITORY" --label 'allapot:jovahagyasra-var' --state open --json number,updatedAt \
-            --jq '.[] | "\(.number) \(.updatedAt)"' | while read -r n upd; do
+          { gh issue list --repo "$GITHUB_REPOSITORY" --label 'allapot:jovahagyasra-var' --state open --json number,updatedAt --jq '.[] | "\(.number) \(.updatedAt)"'
+            gh issue list --repo "$GITHUB_REPOSITORY" --label 'allapot:kerdesre-var' --state open --json number,updatedAt --jq '.[] | "\(.number) \(.updatedAt)"'; } | while read -r n upd; do
             perc=$(( ( $(date +%s) - $(date -d "$upd" +%s) ) / 60 )); kor=$(( perc / 60 ))
             # a jóváhagyási kérés jelölője az issue-kommentben (lásd actions/kerj-jovahagyast)
             jelolo=$(gh issue view "$n" --repo "$GITHUB_REPOSITORY" --json comments \
               --jq '[.comments[].body | capture("<!-- jovahagyas (?<j>\\{.*\\}) -->").j] | last')
             [ -n "$jelolo" ] && [ "$jelolo" != "null" ] || continue
-            ch=$(echo "$jelolo" | jq -r .channel); ts=$(echo "$jelolo" | jq -r .ts)
+            # v0.3: minden kiküldött kártya-példány (DM-ek) – régi jelölőnél az egyetlen channel/ts pár
+            parok=$(echo "$jelolo" | jq -r 'if (.uzenetek // []) | length > 0 then .uzenetek[] | "\(.channel) \(.ts)" else "\(.channel) \(.ts)" end')
             if [ "$kor" -ge "$HATARIDO_ORA" ]; then
-              gh issue edit "$n" --repo "$GITHUB_REPOSITORY" --add-label 'allapot:emberhez' --remove-label 'allapot:jovahagyasra-var'
+              gh issue edit "$n" --repo "$GITHUB_REPOSITORY" --add-label 'allapot:emberhez' --remove-label 'allapot:jovahagyasra-var' --remove-label 'allapot:kerdesre-var' || true
               gh issue comment "$n" --repo "$GITHUB_REPOSITORY" --body "Lejárt a jóváhagyási határidő: a folyamat áll (nem elfogadás)."
               txt="Lejárt a határidő (#$n). A folyamat áll."
             elif [ "$kor" -ge "$EMLEKEZTETO_ORA" ] && [ $(( perc % 60 )) -lt 15 ]; then   # óránként legfeljebb egyszer
               txt="Emlékeztető: a #$n jóváhagyásra vár."
             else continue; fi
-            curl -fsS https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" \
-              -H "Content-Type: application/json; charset=utf-8" \
-              --data "$(jq -n --arg c "$ch" --arg t "$ts" --arg x "$txt" '{channel:$c, thread_ts:$t, text:$x}')" > /dev/null
+            while read -r ch ts; do
+              [ -n "$ch" ] || continue
+              curl -fsS https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" \
+                -H "Content-Type: application/json; charset=utf-8" \
+                --data "$(jq -n --arg c "$ch" --arg t "$ts" --arg x "$txt" '{channel:$c, thread_ts:$t, text:$x}')" > /dev/null || true
+            done <<< "$parok"
           done

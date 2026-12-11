@@ -1,11 +1,18 @@
 # ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot – az igény állapotának átírása (allapot:* label).
+# v0.3: opcionális élő Slack-állapotkártya a közös csatornában (slack_token + csatorna): igényenként EGY fő üzenet,
+# amelyet minden állapotváltáskor chat.update frissít; a mérföldkő a kártya szálába kerül. Slack-hiba nem állítja meg a pipeline-t.
 name: allapot
-description: Pontosan egy allapot:* labelt hagy az issue-n, és opcionálisan kommentet ír.
+description: Pontosan egy allapot:* labelt hagy az issue-n, opcionálisan kommentet ír és frissíti az élő Slack-állapotkártyát.
 inputs:
-  issue:       { description: "Issue száma", required: true }
-  allapot:     { description: "Új állapot (kisbetű, kötőjel)", required: true }
-  megjegyzes:  { description: "Komment az issue-ra", required: false, default: "" }
-  token:       { description: "GitHub token (issues: write)", required: true }
+  issue:        { description: "Issue száma", required: true }
+  allapot:      { description: "Új állapot (kisbetű, kötőjel)", required: true }
+  megjegyzes:   { description: "Komment az issue-ra", required: false, default: "" }
+  token:        { description: "GitHub token (issues: write)", required: true }
+  slack_token:  { description: "Slack bot token (chat:write); üresen nincs kártya", required: false, default: "" }
+  csatorna:     { description: "Közös állapotcsatorna (SLACK_CSATORNA); üresen nincs kártya", required: false, default: "" }
+  merfoldko:    { description: "A kártya szálába írt mérföldkő (üresen a megjegyzés)", required: false, default: "" }
+  pr_url:       { description: "PR link (üresen a lada/i<szám> ág PR-ja, ha van)", required: false, default: "" }
+  elonezet_url: { description: "Előnézet / demó link", required: false, default: "" }
 runs:
   using: composite
   steps:
@@ -16,4 +23,12 @@ runs:
         ISSUE: ${{ inputs.issue }}
         ALLAPOT: ${{ inputs.allapot }}
         MEGJ: ${{ inputs.megjegyzes }}
-      run: '"${{ github.action_path }}/allapot.sh" "$ISSUE" "$ALLAPOT" "$MEGJ"'
+        SLACK_TOKEN: ${{ inputs.slack_token }}
+        CSATORNA: ${{ inputs.csatorna }}
+        MERFOLDKO: ${{ inputs.merfoldko }}
+        PR_URL: ${{ inputs.pr_url }}
+        ELONEZET_URL: ${{ inputs.elonezet_url }}
+        VESZFEK: ${{ vars.PIPELINE_VESZFEK }}
+      run: |
+        "${{ github.action_path }}/allapot.sh" "$ISSUE" "$ALLAPOT" "$MEGJ"
+        "${{ github.action_path }}/kartya.sh" "$ISSUE" "$ALLAPOT" || echo "::warning::A Slack-állapotkártya nem frissült (a pipeline folytatódik)"

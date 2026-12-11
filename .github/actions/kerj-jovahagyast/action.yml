@@ -1,17 +1,25 @@
-# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast – jóváhagyás kérése Slacken.
-# Általános mechanizmus: a jóváhagyó egy KONFIGURÁLT Slack-felhasználó (U…) vagy csatorna (C…); szerepkör-logika nincs.
-# A lépés után a hívó workflow véget ér; a választ a Slack-bot repository_dispatch-csel küldi vissza (jovahagyas_megerkezett).
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast – jóváhagyás (vagy strukturált kérdés) kérése Slacken.
+# v0.3: a jóváhagyó vesszővel elválasztott U… lista (U1,U2) vagy egy C… csatorna.
+#   U… lista: a kártya MINDEN felsorolt felhasználónak DM-ben megy (conversations.open, im:write). Ha az im:write még nincs meg
+#   (missing_scope), közvetlenül a felhasználó azonosítójára küld, végső tartalékként a SLACK_CSATORNA-ba, említéssel.
+#   C…: a kártya a szerepkör-csatornába megy.
+# Minden kiküldött (channel, ts) pár a <!-- jovahagyas {…,"uzenetek":[…]} --> jelölőbe kerül; a bot az első érvényes
+# kattintás után mindegyik másolatot lezárja (chat.update). Ha egyik kártya sem ment ki, a lépés hibával áll.
+# lepes = kerdes: a kártya a kerdes.json opcióit adja gombként (kerdes:valasz:<id>), a címke var:kerdes.
 name: kerj-jovahagyast
-description: Gombos jóváhagyáskérő üzenet Slackre, var:<lepes> label és audit-komment az issue-ra.
+description: Gombos jóváhagyáskérő (vagy kérdés-) kártya Slackre DM-ben, var:<lepes> címke és audit-jelölő az issue-ra.
 inputs:
   issue:        { description: "Issue száma", required: true }
-  lepes:        { description: "A jóváhagyandó lépés azonosítója (pl. spec, atvetel, kiadas)", required: true }
-  jovahagyo:    { description: "Slack felhasználó-azonosító (U…) vagy csatorna-azonosító (C…)", required: true }
-  csatorna:     { description: "Hova menjen az üzenet (C…); ha a jóváhagyó felhasználó, ide is mehet DM-azonosító", required: true }
+  lepes:        { description: "A jóváhagyandó lépés (spec, atnezes, kerdes; később atvetel, kiadas)", required: true }
+  jovahagyo:    { description: "Slack U… lista (U1,U2) vagy egy C… csatorna", required: true }
+  csatorna:     { description: "Tartalék csatorna (SLACK_CSATORNA), ha a DM nem küldhető", required: false, default: "" }
   artifact_sha: { description: "A jóváhagyás tárgyának változata (commit)", required: true }
   osszefoglalo: { description: "Rövid összefoglaló (ügyféladat nélkül!)", required: false, default: "" }
+  extra_info:   { description: "További sorok a kártyán (pl. 'Átnéző: ELFOGADVA', 'Védett terület: igen')", required: false, default: "" }
+  vedett:       { description: "true: kiemelt megerősítő szöveg az Elfogad gombon", required: false, default: "false" }
+  opciok:       { description: "Csak lepes=kerdes: a kerdes.json tartalma (kerdes, opciok[id,cimke,kovetkezmeny], alapertelmezett)", required: false, default: "" }
   link:         { description: "Link a jóváhagyandó anyagra", required: false, default: "" }
-  slack_token:  { description: "Slack bot token (chat:write)", required: true }
+  slack_token:  { description: "Slack bot token (chat:write, im:write)", required: true }
   github_token: { description: "GitHub token (issues: write)", required: true }
 runs:
   using: composite
@@ -26,37 +34,86 @@ runs:
         CSATORNA: ${{ inputs.csatorna }}
         SHA: ${{ inputs.artifact_sha }}
         OSSZ: ${{ inputs.osszefoglalo }}
+        EXTRA: ${{ inputs.extra_info }}
+        VEDETT: ${{ inputs.vedett }}
+        OPCIOK: ${{ inputs.opciok }}
         LINK: ${{ inputs.link }}
         REPO: ${{ github.repository }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         set -euo pipefail
-        [[ "$ISSUE" =~ ^[0-9]+$ && "$LEPES" =~ ^[a-z0-9-]+$ && "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "érvénytelen bemenet"; exit 1; }
-        [[ "$JOVAHAGYO" =~ ^[UCW][A-Z0-9]+$ && "$CSATORNA" =~ ^[CDGU][A-Z0-9]+$ ]] || { echo "érvénytelen Slack-azonosító"; exit 1; }
+        JOVAHAGYO="${JOVAHAGYO// /}"
+        [[ "$ISSUE" =~ ^[0-9]+$ && "$LEPES" =~ ^[a-z0-9-]+$ && "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Érvénytelen bemenet"; exit 1; }
+        [[ "$JOVAHAGYO" =~ ^(U[A-Z0-9]+)(,U[A-Z0-9]+)*$ || "$JOVAHAGYO" =~ ^C[A-Z0-9]+$ ]] || { echo "::error::Érvénytelen jóváhagyó (U1,U2 vagy C…)"; exit 1; }
+        [ -z "$CSATORNA" ] || [[ "$CSATORNA" =~ ^[CDGU][A-Z0-9]+$ ]] || { echo "::error::Érvénytelen tartalék csatorna"; exit 1; }
+        slack() { curl -sS "https://slack.com/api/$1" -H "Authorization: Bearer $SLACK_TOKEN" -H "Content-Type: application/json; charset=utf-8" --data @-; }
         ertek=$(jq -cn --arg i "$ISSUE" --arg l "$LEPES" --arg s "$SHA" --arg j "$JOVAHAGYO" '{i:$i,l:$l,s:$s,j:$j}')
-        jq -n --arg ch "$CSATORNA" --arg issue "$ISSUE" --arg lepes "$LEPES" --arg jo "$JOVAHAGYO" \
-              --arg sha "${SHA:0:7}" --arg ossz "$OSSZ" --arg link "${LINK:-$RUN_URL}" --arg repo "$REPO" --arg v "$ertek" '
-          ($jo | if startswith("C") then "<#\(.)> bármely tagja" else "<@\(.)>" end) as $kitol |
-          { channel: $ch,
-            text: "Jóváhagyás kell: \($lepes) – #\($issue)",
-            blocks: [
-              { type:"header", text:{ type:"plain_text", text:"Jóváhagyás kell: \($lepes)" } },
+        if [ "$LEPES" = "kerdes" ]; then
+          jq -e '(.opciok | type == "array") and (.opciok | length >= 2 and length <= 4)' <<< "$OPCIOK" >/dev/null || { echo "::error::Érvénytelen kérdés-opciók"; exit 1; }
+          gombok=$(jq -c --argjson v "$ertek" '[.opciok[] | {type:"button", text:{type:"plain_text", text:(.cimke[0:75])},
+                    action_id:("kerdes:valasz:" + .id), value:($v + {o:.id} | tojson)}]' <<< "$OPCIOK")
+          cim="Kérdés a felderítőtől"
+          torzs=$(jq -r '"*Kérdés:* \(.kerdes[0:300])\n" + ([.opciok[] | "• *\(.cimke[0:75])* – \(.kovetkezmeny // "" | .[0:150])"] | join("\n")) + "\n_Alapértelmezett javaslat:_ \(.alapertelmezett // "-")"' <<< "$OPCIOK")
+        else
+          megerosit="Az elfogadás a \`${SHA:0:7}\` változatra szól."
+          [ "$VEDETT" = "true" ] && megerosit=":warning: VÉDETT TERÜLET: a változás kézi mérnöki átnézést igényel. Csak akkor fogadd el, ha a diffet átnézted. $megerosit"
+          gombok=$(jq -cn --arg v "$ertek" --arg m "$megerosit" '[
+            { type:"button", style:"primary", text:{ type:"plain_text", text:"Elfogad" }, action_id:"jovahagyas:elfogad", value:$v,
+              confirm:{ title:{type:"plain_text",text:"Biztosan elfogadod?"}, text:{type:"mrkdwn",text:$m},
+                        confirm:{type:"plain_text",text:"Elfogadom"}, deny:{type:"plain_text",text:"Mégse"} } },
+            { type:"button", style:"danger", text:{ type:"plain_text", text:"Visszadob" }, action_id:"jovahagyas:visszadob", value:$v },
+            { type:"button", text:{ type:"plain_text", text:"Megjegyzés" }, action_id:"jovahagyas:megjegyzes", value:$v } ]')
+          cim="Jóváhagyás kell: $LEPES"
+          torzs=""
+        fi
+        kitol=$(jq -rn --arg j "$JOVAHAGYO" 'if ($j|startswith("C")) then "<#\($j)> bármely tagja" else ($j | split(",") | map("<@\(.)>") | join(", ")) end')
+        jq -n --arg issue "$ISSUE" --arg cim "$cim" --arg kitol "$kitol" --arg sha "${SHA:0:7}" --arg ossz "$OSSZ" --arg extra "$EXTRA" \
+              --arg torzs "$torzs" --arg link "${LINK:-$RUN_URL}" --arg repo "$REPO" --argjson gombok "$gombok" '
+          { text: "\($cim) – #\($issue)",
+            blocks: ([
+              { type:"header", text:{ type:"plain_text", text:$cim } },
               { type:"section", text:{ type:"mrkdwn",
-                text:"*<https://github.com/\($repo)/issues/\($issue)|#\($issue)>*\n*Jóváhagyó:* \($kitol)\n*Változat:* `\($sha)` (a jóváhagyás erre szól)\n\($ossz)" },
-                accessory:{ type:"button", text:{ type:"plain_text", text:"Megnyitás" }, url:$link, action_id:"link" } },
-              { type:"actions", block_id:"jovahagyas", elements:[
-                { type:"button", style:"primary", text:{ type:"plain_text", text:"Elfogad" }, action_id:"jovahagyas:elfogad", value:$v,
-                  confirm:{ title:{type:"plain_text",text:"Biztosan elfogadod?"}, text:{type:"mrkdwn",text:"Az elfogadás a `\($sha)` változatra szól."},
-                            confirm:{type:"plain_text",text:"Elfogadom"}, deny:{type:"plain_text",text:"Mégse"} } },
-                { type:"button", style:"danger", text:{ type:"plain_text", text:"Visszadob" }, action_id:"jovahagyas:visszadob", value:$v },
-                { type:"button", text:{ type:"plain_text", text:"Megjegyzés" }, action_id:"jovahagyas:megjegyzes", value:$v } ] },
-              { type:"context", elements:[ { type:"mrkdwn", text:"Hallgatás vagy bizonytalanság nem elfogadás: válasz nélkül a folyamat áll. STOP: `/stop \($issue) indok`" } ] }
-            ] }' > "$RUNNER_TEMP/uzenet.json"
-        valasz=$(curl -fsS https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" \
-                 -H "Content-Type: application/json; charset=utf-8" --data @"$RUNNER_TEMP/uzenet.json")
-        [ "$(echo "$valasz" | jq -r .ok)" = "true" ] || { echo "Slack hiba: $(echo "$valasz" | jq -r .error)"; exit 1; }
-        ch=$(echo "$valasz" | jq -r .channel); ts=$(echo "$valasz" | jq -r .ts)
+                text:("*<https://github.com/\($repo)/issues/\($issue)|#\($issue)>*\n*Döntéshozó:* \($kitol)\n*Változat:* `\($sha)` (a döntés erre szól)"
+                      + (if $extra != "" then "\n" + $extra else "" end) + (if $ossz != "" then "\n" + $ossz[0:1500] else "" end)) },
+                accessory:{ type:"button", text:{ type:"plain_text", text:"Megnyitás" }, url:$link, action_id:"link" } } ]
+              + (if $torzs != "" then [ { type:"section", text:{ type:"mrkdwn", text:$torzs[0:2900] } } ] else [] end)
+              + [ { type:"actions", block_id:"jovahagyas", elements:$gombok },
+                  { type:"context", elements:[ { type:"mrkdwn", text:"Hallgatás vagy bizonytalanság nem elfogadás: válasz nélkül a folyamat áll. Az első érvényes kattintás dönt. STOP: `/stop \($issue) indok`" } ] } ]) }' \
+          > "$RUNNER_TEMP/kartya.json"
+        uzenetek='[]'; hibak=""
+        kuld() {   # $1: csatorna; siker esetén a (channel, ts) pár az uzenetek listába
+          local v; v=$(jq --arg ch "$1" '. + {channel:$ch}' "$RUNNER_TEMP/kartya.json" | slack chat.postMessage) || return 1
+          if [ "$(jq -r .ok <<< "$v")" = "true" ]; then
+            uzenetek=$(jq -c --arg c "$(jq -r .channel <<< "$v")" --arg t "$(jq -r .ts <<< "$v")" '. + [{channel:$c, ts:$t}]' <<< "$uzenetek"); return 0
+          fi
+          hibak+="$1: $(jq -r .error <<< "$v"); "; return 1
+        }
+        if [[ "$JOVAHAGYO" == C* ]]; then
+          kuld "$JOVAHAGYO" || true
+        else
+          tartalek=false
+          IFS=',' read -ra USEREK <<< "$JOVAHAGYO"
+          for u in "${USEREK[@]}"; do
+            nyit=$(jq -n --arg u "$u" '{users:$u}' | slack conversations.open || echo '{}')
+            if [ "$(jq -r .ok <<< "$nyit")" = "true" ]; then
+              kuld "$(jq -r .channel.id <<< "$nyit")" || true
+            else
+              err=$(jq -r '.error // "ismeretlen"' <<< "$nyit")
+              [ "$err" = "missing_scope" ] && echo "::warning::A Slack-appnak nincs im:write joga: közvetlen küldés a felhasználó-azonosítóra"
+              kuld "$u" || tartalek=true
+            fi
+          done
+          if [ "$(jq length <<< "$uzenetek")" = "0" ] || $tartalek; then
+            if [ -n "$CSATORNA" ]; then
+              echo "::warning::Nem minden DM ment ki ($hibak): tartalék kártya a SLACK_CSATORNA-ba"
+              kuld "$CSATORNA" || true
+            fi
+          fi
+        fi
+        [ "$(jq length <<< "$uzenetek")" -gt 0 ] || { echo "::error::Egyetlen kártya sem ment ki: $hibak"; exit 1; }
+        [ -z "$hibak" ] || echo "::warning::Részleges Slack-hiba: $hibak"
         gh issue edit "$ISSUE" --repo "$REPO" --add-label "var:${LEPES}"
-        # Audit + korreláció: géppel olvasható jelölő a kommentben (a bot és az Irányító ebből dolgozik)
-        gh issue comment "$ISSUE" --repo "$REPO" --body "**Jóváhagyás kérve:** \`${LEPES}\`, változat \`${SHA}\`, jóváhagyó \`${JOVAHAGYO}\`.
-        <!-- jovahagyas $(jq -cn --arg l "$LEPES" --arg s "$SHA" --arg j "$JOVAHAGYO" --arg c "$ch" --arg t "$ts" '{lepes:$l,sha:$s,jovahagyo:$j,channel:$c,ts:$t}') -->"
+        elso_ch=$(jq -r '.[0].channel' <<< "$uzenetek"); elso_ts=$(jq -r '.[0].ts' <<< "$uzenetek")
+        # Audit + korreláció: a bot és az Irányító ebből dolgozik (channel/ts: az első példány, visszafelé kompatibilis)
+        gh issue comment "$ISSUE" --repo "$REPO" --body "**Döntés kérve:** \`${LEPES}\`, változat \`${SHA}\`, döntéshozó \`${JOVAHAGYO}\` ($(jq length <<< "$uzenetek") kártya).
+        <!-- jovahagyas $(jq -cn --arg l "$LEPES" --arg s "$SHA" --arg j "$JOVAHAGYO" --arg c "$elso_ch" --arg t "$elso_ts" --argjson u "$uzenetek" '{lepes:$l,sha:$s,jovahagyo:$j,channel:$c,ts:$t,uzenetek:$u}') -->"

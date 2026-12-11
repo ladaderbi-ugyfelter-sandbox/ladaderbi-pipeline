@@ -1,9 +1,9 @@
 # ladaderbi-pipeline
 
-A **Ládaderbi – Ügyféltér projekt** saját fejlesztésű AI-ügynök pipeline-jának verziózott motorja (kísérleti változat, `v0.2`: 1. fázis – felderítés és spec-jóváhagyás; 2. fázis – fejlesztő ügynök, CI-kapu, PR, átnézés, beolvasztás).
+A **Ládaderbi – Ügyféltér projekt** saját fejlesztésű AI-ügynök pipeline-jának verziózott motorja (kísérleti változat, `v0.3` „Kapuk és belépés”: felderítés és spec-jóváhagyás; fejlesztő ügynök, CI-kapu, független átnéző (`atnezo`), védett területek gépi kapuja, automatikus beolvasztás (`AUTOMERGE_ATNEZO`); kétutas belépés `tipus:uj-funkcio` / `tipus:hiba` gyorsítósávval és prompt-injekciós kapuval; strukturált visszakérdezés; átadó jegyzet; Slack DM-kártyák több jóváhagyónak és élő csatorna-kártya).
 
 A projekt-repók vékony hívó workflow-kkal, verzióhoz (taghez) kötve használják:
-`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.2`.
+`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.3`.
 
 ## Tartalom
 
@@ -33,10 +33,10 @@ Alapértelmezés: Cursor CLI, a `CURSOR_API_KEY` secrettel. A kísérlet egy saj
 ```bash
 ./scripts/beallit-org.sh <kiserleti-szervezet>
 git add -A && git commit -m "ORG beállítása"
-git tag v0.2 && git push origin main --tags
+git tag v0.3 && git push origin main --tags
 ```
 
-A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f v0.2 && git push -f origin v0.2`), vagy új verziót kell kiadni (`v0.3`), és a projekt-repó hívóiban átírni.
+A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f v0.3 && git push -f origin v0.3`), vagy új verziót kell kiadni (`v0.4`), és a projekt-repó hívóiban átírni.
 
 ## Projekt-repó beállítások a 2. fázishoz
 
@@ -45,3 +45,18 @@ A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f 
 - Változók: `SLACK_CSATORNA` (C…/U…), `JOVAHAGYO_ALAP`, opcionálisan `JOVAHAGYO_SPEC`, `JOVAHAGYO_ATNEZES`, `DEMO_URL` (az élő demó címe a beolvasztási értesítésben).
 - `.pipeline/agents/fejleszto.md` és a `fejleszto` szerep a `.pipeline/model-routing.yml`-ben.
 - A `GITHUB_TOKEN`-nel nyitott PR nem indítja a `ci.yml`-t, ezért a pipeline a PR előtt maga futtatja a `npm ci && npm test` kaput.
+
+## v0.3 elemei
+
+| Fájl | Szerep |
+|---|---|
+| `workflows/spec-utan.yml` | a felderítő utáni determinisztikus döntés: kérdés · gyorsítósáv · `emberhez` · spec-kártya |
+| `workflows/fejlesztes-kor.yml` | egy fejlesztési kör: `fejleszto` → `npm test` → védett-kapu → független `atnezo` → zárt irányú kiértékelés |
+| `actions/vedett-kapu` | védett területek gépi kapuja (`.pipeline/vedett-teruletek.yml`, AI nélkül, zárt irányú hiba) |
+| `actions/injekcio-kapu` | prompt-injekciós kapu 1. lépése (`.pipeline/injekcio-mintak.yml`, AI nélkül) |
+| `actions/atado-jegyzet` | `lada/i<N>/atado-jegyzet.md` hibánál / eszkalációnál |
+| `actions/kerj-jovahagyast` | DM-kártya minden `U…` jóváhagyónak (vagy `C…` csatornába), kérdés-kártya (`kerdes:valasz`), `uzenetek` a jelölőben |
+| `actions/allapot` | `allapot:*` címke + élő Slack-állapotkártya (`chat.update`) és mérföldkövek a szálban |
+
+Új repó-változók: `AUTOMERGE_ATNEZO` (`igen`/`nem`), `JOVAHAGYO_VEDETT` (opcionális); minden `JOVAHAGYO_*` vesszős `U…` listát is fogad.
+A beágyazási mélység: projekt-hívó → `igeny-beerkezett` / `jovahagyas-megerkezett` → `spec-utan` / `fejlesztes-kor` → `agent-run` (a GitHub legfeljebb 4 szintet enged).

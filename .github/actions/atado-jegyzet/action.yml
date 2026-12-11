@@ -1,0 +1,68 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/atado-jegyzet – átadó jegyzet hibánál / eszkalációnál (v0.3).
+# AI nélkül, fix sablon: mit próbált a pipeline, a hibás jobok és lépések, a hibás job naplójának vége (titokszűrve),
+# érintett fájlok. A lada/i<szám>/atado-jegyzet.md fájlt (csak ezt) a láda-ágra commitolja, és a jegybe linkeli.
+name: atado-jegyzet
+description: Átadó jegyzet készítése a lada/i<szám>/atado-jegyzet.md fájlba és link a jegyben.
+inputs:
+  issue:  { description: "Issue száma", required: true }
+  ok:     { description: "A megállás oka (rövid, gépi szöveg)", required: false, default: "A pipeline hibával megállt." }
+  token:  { description: "GitHub token (contents: write, issues: write, actions: read)", required: true }
+outputs:
+  url:    { description: "A jegyzet linkje (ha commitolható volt)", value: "${{ steps.j.outputs.url }}" }
+runs:
+  using: composite
+  steps:
+    - id: j
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ github.repository }}
+        ISSUE: ${{ inputs.issue }}
+        OK: ${{ inputs.ok }}
+        RUN_ID: ${{ github.run_id }}
+        SRV: ${{ github.server_url }}
+      run: |
+        set -uo pipefail
+        [[ "$ISSUE" =~ ^[0-9]+$ ]] || exit 0
+        J="$RUNNER_TEMP/atado-jegyzet.md"; BR="lada/i$ISSUE"
+        jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" 2>/dev/null || echo '{"jobs":[]}')
+        hibas_id=$(jq -r '[.jobs[] | select(.conclusion == "failure")] | first | .id // ""' <<< "$jobs")
+        naplo=""
+        [ -n "$hibas_id" ] && naplo=$(gh api "repos/$REPO/actions/jobs/$hibas_id/logs" 2>/dev/null | tail -n 40 \
+          | sed -E 's/(xox[abpr]-|gh[pousr]_|github_pat_|sk-|key_)[A-Za-z0-9_-]+/[titok eltávolítva]/g; s/(token|secret|password|api[_-]?key)([=: ]+)[^ ]+/\1\2[eltávolítva]/Ig' | cut -c1-300)
+        diffstat=$(git fetch -q origin main "$BR" 2>/dev/null && git diff --stat "origin/main...origin/$BR" 2>/dev/null | tail -n 25 || echo "(nem elérhető)")
+        if grep -q 'ERROR\|npm test\|Piros' <<< "$naplo"; then javaslat="piros teszt vagy futtatói hiba → javítás emberrel, vagy új igény pontosított feltételekkel"
+        elif grep -q 'Kimerült az eszkaláció\|Időkorlát' <<< "$naplo"; then javaslat="keret kimerült → keret emelése (model-routing.yml) vagy az igény szűkítése"
+        else javaslat="a hibás lépés naplójának átnézése, majd kézi újraindítás vagy új igény"; fi
+        {
+          echo "# Átadó jegyzet: #$ISSUE"
+          echo
+          echo "**Ok:** $OK"
+          echo
+          echo "## Mit próbált"
+          jq -r '.jobs[] | "- \(.name): \(.conclusion // .status)"' <<< "$jobs" | head -n 30
+          echo
+          echo "## Pontos hiba"
+          jq -r '[.jobs[] | select(.conclusion == "failure")] | .[] | "- \(.name) → " + ([.steps[]? | select(.conclusion == "failure") | .name] | join(", "))' <<< "$jobs"
+          echo
+          echo '```'; printf '%s\n' "${naplo:-(a napló nem olvasható)}"; echo '```'
+          echo
+          echo "## Érintett fájlok"
+          echo '```'; printf '%s\n' "${diffstat:-(nincs eltérés)}"; echo '```'
+          echo
+          echo "## Javasolt következő lépés"
+          echo "$javaslat"
+          echo
+          echo "Futás: $SRV/$REPO/actions/runs/$RUN_ID"
+        } > "$J"
+        url=""
+        if git ls-remote --exit-code origin "refs/heads/$BR" >/dev/null 2>&1; then
+          git config user.name "ladaderbi-pipeline[bot]"; git config user.email "ladaderbi-pipeline@users.noreply.github.com"
+          git fetch -q origin "$BR" && git checkout -q -B "$BR" "origin/$BR" && mkdir -p "lada/i$ISSUE" && cp "$J" "lada/i$ISSUE/atado-jegyzet.md" \
+            && git add "lada/i$ISSUE/atado-jegyzet.md" && { git diff --cached --quiet || git commit -q -m "pipeline(atado-jegyzet): #$ISSUE"; } \
+            && git push -q origin "HEAD:refs/heads/$BR" && url="$SRV/$REPO/blob/$BR/lada/i$ISSUE/atado-jegyzet.md"
+        fi
+        echo "url=$url" >> "$GITHUB_OUTPUT"
+        if [ -n "$url" ]; then gh issue comment "$ISSUE" --repo "$REPO" --body "**Átadó jegyzet:** $url" || true
+        else gh issue comment "$ISSUE" --repo "$REPO" --body-file "$J" || true; fi
+        exit 0

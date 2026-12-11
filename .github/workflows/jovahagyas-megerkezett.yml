@@ -1,15 +1,17 @@
 # ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/jovahagyas-megerkezett.yml – újrahasznosítható workflow.
-# Ládaderbi – Ügyféltér projekt pipeline, v0.2 (1. + 2. fázis).
-# A Slack-bot küldi a repository_dispatch-et (event_type: jovahagyas_megerkezett); a projekt-repó vékony hívója
-# (pipeline-jovahagyas.yml) ezt indítja. A dupla kattintást a bot szűri (a var:<lépés> labelt csak az első törli).
+# Ládaderbi – Ügyféltér projekt pipeline, v0.3. A Slack-bot (vagy a gyorsítósáv) küldi a repository_dispatch-et
+# (event_type: jovahagyas_megerkezett); a projekt-repó vékony hívója (pipeline-jovahagyas.yml) indítja.
 #
-#   spec    → elfogad    → allapot:fejlesztes → fejlesztő ügynök → npm test (kemény kapu) → PR → Slack "atnezes" kártya
-#                          → allapot:jovahagyasra-var
+#   spec    → elfogad    → fejlesztes-kor (fejleszto → npm test → védett-kapu → független atnezo)
+#                          [JAVITANDO: 1 automatikus javító kör] → PR (Igény: #N) + atnezes.md összegzés a PR-on
+#                          → AUTOMERGE_ATNEZO=igen ÉS ELFOGADVA ÉS nem védett: squash-merge, allapot:kesz, Slack-értesítés
+#                          → különben Slack "atnezes" kártya DM-ben (védettnél JOVAHAGYO_VEDETT) → allapot:jovahagyasra-var
 #   spec    → visszadob  → allapot:visszadobva, a folyamat áll
-#   spec    → megjegyzes → a felderítő újra fut a megjegyzéssel (ADAT), majd új "spec" jóváhagyáskérés
-#   atnezes → elfogad    → a PR squash-merge a fő ágra → allapot:kesz → Slack-értesítés (az élő demó magától frissül)
+#   spec    → megjegyzes → a felderítő újra fut a megjegyzéssel (ADAT), majd új spec-kártya (gyorsítósáv nélkül)
+#   kerdes  → valasz     → a felderítő újra fut a választott opcióval (a kerdes.json-ból érvényesítve), majd spec-utan
+#   atnezes → elfogad    → squash-merge (védettnél a döntő a JOVAHAGYO_VEDETT tagja kell legyen) → allapot:kesz
 #   atnezes → visszadob  → allapot:emberhez, a folyamat áll
-#   atnezes → megjegyzes → a fejlesztő újra fut a megjegyzéssel → npm test → PR frissítése → új "atnezes" kártya
+#   atnezes → megjegyzes → fejlesztes-kor a megjegyzéssel → PR frissítése → döntés (mint fent)
 #
 # Alapértelmezés: NEM folytatjuk; csak érvényes, a jóváhagyott változatra szóló válaszra lépünk tovább.
 name: jovahagyas-megerkezett
@@ -17,8 +19,8 @@ on:
   workflow_call:
     inputs:
       igeny:        { type: string, required: true }
-      lepes:        { type: string, required: true }   # spec | atnezes (később: atvetel | kiadas)
-      eredmeny:     { type: string, required: true }   # elfogad | visszadob | megjegyzes
+      lepes:        { type: string, required: true }   # spec | atnezes | kerdes (később: atvetel | kiadas)
+      eredmeny:     { type: string, required: true }   # elfogad | visszadob | megjegyzes | valasz
       artifact_sha: { type: string, required: true }
       megjegyzes:   { type: string, required: false, default: "" }
     secrets:
@@ -43,19 +45,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: read, issues: write }
     outputs:
-      folytat: ${{ steps.e.outputs.folytat }}          # nem | spec-elfogad | spec-megjegyzes | atnezes-elfogad | atnezes-megjegyzes
-      uj: ${{ steps.e.outputs.uj }}
-      lepes: ${{ steps.e.outputs.lepes }}
-      dontes: ${{ steps.e.outputs.dontes }}
+      folytat: ${{ steps.e.outputs.folytat }}     # nem | spec-elfogad | spec-megjegyzes | kerdes-valasz | atnezes-elfogad | atnezes-megjegyzes
       igenyfajl: ${{ steps.e.outputs.igenyfajl }}
       megjegyzes: ${{ steps.e.outputs.megjegyzes }}
-      artifact_sha: ${{ steps.e.outputs.artifact_sha }}
+      tipus: ${{ steps.e.outputs.tipus }}
     steps:
       - name: "Bemenet, vészfék, STOP"
         run: |
           set -euo pipefail
           [[ "$IGENY" =~ ^[0-9]+$ && "$LEPES" =~ ^[a-z0-9-]+$ && "$ARTIFACT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Érvénytelen bemenet"; exit 1; }
-          [[ "$EREDMENY" =~ ^(elfogad|visszadob|megjegyzes)$ ]] || { echo "::error::Érvénytelen eredmény"; exit 1; }
+          [[ "$EREDMENY" =~ ^(elfogad|visszadob|megjegyzes|valasz)$ ]] || { echo "::error::Érvénytelen eredmény"; exit 1; }
           [ "$VESZFEK" != "true" ] || { echo "::error::VÉSZFÉK"; exit 1; }
           if gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx 'allapot:stop'; then
             echo "::error::STOP alatt álló igény"; exit 1; fi
@@ -65,42 +64,52 @@ jobs:
         name: "Alapértelmezés: NEM folytatjuk; csak érvényes válaszra igen"
         run: |
           set -euo pipefail
-          {
-            echo "folytat=nem"; echo "lepes=$LEPES"; echo "dontes=$EREDMENY"; echo "artifact_sha=$ARTIFACT"
-            echo "megjegyzes<<MEGJ_VEGE"; printf '%s\n' "$MEGJ"; echo "MEGJ_VEGE"
-          } >> "$GITHUB_OUTPUT"
-          # az igényfájl útvonala az issue törzséből (a bot írja: Igényfájl: `igenyek/I-01.md`)
-          fajl=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json body --jq '.body' | sed -n 's/^Igényfájl: `\([A-Za-z0-9/._-]*\.md\)`.*/\1/p' | head -1)
+          echo "folytat=nem" >> "$GITHUB_OUTPUT"
+          megj="$MEGJ"
+          adat=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json body,labels)
+          fajl=$(jq -r '.body' <<< "$adat" | sed -n 's/^Igényfájl: `\([A-Za-z0-9/._-]*\.md\)`.*/\1/p' | head -1)
           [[ "$fajl" != *..* ]] || fajl=""
-          echo "igenyfajl=$fajl" >> "$GITHUB_OUTPUT"
-          # a jóváhagyás a változatra szól: ha a láda-ág feje azóta változott, érvénytelen
+          tipus=$(jq -r 'if ([.labels[].name] | index("tipus:hiba")) then "hiba" else "uj-funkcio" end' <<< "$adat")
+          { echo "igenyfajl=$fajl"; echo "tipus=$tipus"; } >> "$GITHUB_OUTPUT"
+          # a döntés a változatra szól: ha a láda-ág feje azóta változott, érvénytelen
           if [ "$(git rev-parse HEAD)" != "$ARTIFACT" ]; then
-            echo "::warning::A jóváhagyás tárgya megváltozott: új jóváhagyás kell"; echo "uj=emberhez" >> "$GITHUB_OUTPUT"; exit 0
+            echo "::warning::A döntés tárgya megváltozott: új döntés kell"; echo "uj=emberhez" >> "$GITHUB_OUTPUT"; exit 0
           fi
           case "$LEPES:$EREDMENY" in
             spec:elfogad)          echo "folytat=spec-elfogad"       >> "$GITHUB_OUTPUT"; echo "uj=fejlesztes"  >> "$GITHUB_OUTPUT" ;;
             spec:visszadob)        echo "uj=visszadobva"                                    >> "$GITHUB_OUTPUT" ;;
             spec:megjegyzes)       echo "folytat=spec-megjegyzes"    >> "$GITHUB_OUTPUT"; echo "uj=felderites"  >> "$GITHUB_OUTPUT" ;;
+            kerdes:valasz)
+              # az opció azonosítóját a repóbeli kerdes.json-ból érvényesítjük; a válasz ADAT a felderítőnek
+              o=$(sed -n 's/^opcio:\([a-z0-9]\{1,20\}\)$/\1/p' <<< "$MEGJ" | head -1)
+              K="lada/i${IGENY}/kerdes.json"
+              cimke=$( [ -n "$o" ] && [ -f "$K" ] && jq -r --arg o "$o" '.opciok[] | select(.id == $o) | .cimke[0:75]' "$K" || true)
+              if [ -z "$cimke" ]; then echo "::warning::Ismeretlen kérdés-opció"; echo "uj=emberhez" >> "$GITHUB_OUTPUT"; exit 0; fi
+              megj="Válasz a kérdésre: $(jq -r '.kerdes[0:300]' "$K") → $cimke"
+              echo "folytat=kerdes-valasz" >> "$GITHUB_OUTPUT"; echo "uj=felderites" >> "$GITHUB_OUTPUT" ;;
             atnezes:elfogad)       echo "folytat=atnezes-elfogad"    >> "$GITHUB_OUTPUT"; echo "uj=atnezes"     >> "$GITHUB_OUTPUT" ;;
             atnezes:visszadob)     echo "uj=emberhez"                                       >> "$GITHUB_OUTPUT" ;;
             atnezes:megjegyzes)    echo "folytat=atnezes-megjegyzes" >> "$GITHUB_OUTPUT"; echo "uj=fejlesztes"  >> "$GITHUB_OUTPUT" ;;
-            *) echo "::warning::A(z) '$LEPES' lépés még nincs bekötve"; echo "uj=emberhez" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::warning::A(z) '$LEPES:$EREDMENY' még nincs bekötve"; echo "uj=emberhez" >> "$GITHUB_OUTPUT" ;;
           esac
+          { echo "megjegyzes<<MEGJ_VEGE"; printf '%s\n' "$megj"; echo "MEGJ_VEGE"; } >> "$GITHUB_OUTPUT"
       - if: steps.e.outputs.uj != ''
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.2
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
         with:
           issue: "${{ inputs.igeny }}"
           allapot: "${{ steps.e.outputs.uj }}"
-          megjegyzes: "Slack-válasz: `${{ inputs.lepes }}` → `${{ inputs.eredmeny }}` (változat `${{ inputs.artifact_sha }}`)."
+          megjegyzes: "Döntés: `${{ inputs.lepes }}` → `${{ inputs.eredmeny }}` (változat `${{ inputs.artifact_sha }}`)."
           token: "${{ github.token }}"
+          slack_token: "${{ secrets.SLACK_BOT_TOKEN }}"
+          csatorna: "${{ vars.SLACK_CSATORNA }}"
 
   # ---------------------------------------------------------------------------------------------
-  # 1. fázis: spec → megjegyzés (a felderítő újra fut, új spec-jóváhagyáskérés)
+  # spec → megjegyzés, kerdes → valasz: a felderítő újra fut, majd spec-utan (kérdés / gyorsítósáv / spec-kártya)
   # ---------------------------------------------------------------------------------------------
-  felderito-ujra:                              # megjegyzés: ugyanaz az ügynök újra, a megjegyzés mint ADAT
+  felderito-ujra:
     needs: ellenorzes
-    if: needs.ellenorzes.outputs.folytat == 'spec-megjegyzes'
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.2
+    if: needs.ellenorzes.outputs.folytat == 'spec-megjegyzes' || needs.ellenorzes.outputs.folytat == 'kerdes-valasz'
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.3
     permissions: { contents: write }
     with:
       agent: felderito
@@ -110,161 +119,176 @@ jobs:
       eszkozok: "Read,Grep,Glob,Write"
       engedelyezett_utvonal: "lada/i${{ inputs.igeny }}/"
       kotelezo_kimenet: "lada/i${{ inputs.igeny }}/felderites.md"
-      megjegyzes: ${{ inputs.megjegyzes }}
+      megjegyzes: ${{ needs.ellenorzes.outputs.megjegyzes }}
+      utasitas_kiegeszites: "Az igény típusa: ${{ needs.ellenorzes.outputs.tipus }}. Ha a megjegyzés egy korábbi kérdésre adott válasz, a kerdes.json-t töröld vagy ne írd újra, hacsak nincs új, valóban nyitott kérdés."
     secrets:
       CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
 
-  jovahagyast-ker-ujra:                        # új változat → új jóváhagyáskérés, utána a workflow véget ér
+  spec-ujra:
     needs: [ellenorzes, felderito-ujra]
-    runs-on: ubuntu-latest
-    permissions: { contents: read, issues: write }
-    steps:
-      - uses: actions/checkout@v4
-        with: { ref: "${{ needs.felderito-ujra.outputs.head_sha }}" }
-      - id: ossz
-        run: |
-          set -euo pipefail
-          F="lada/i${IGENY}/felderites.md"
-          szoveg=$(awk '/^## +Összefoglaló/{f=1; next} /^## /{if(f) exit} f' "$F" | sed '/^[[:space:]]*$/d' | head -c 600)
-          [ -n "$szoveg" ] || szoveg=$(sed '/^[[:space:]]*$/d' "$F" | head -c 600)
-          { echo "szoveg<<OSSZ_VEGE"; printf '%s\n' "$szoveg"; echo "OSSZ_VEGE"; } >> "$GITHUB_OUTPUT"
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.2
-        with:
-          issue: ${{ inputs.igeny }}
-          lepes: spec
-          jovahagyo: ${{ vars.JOVAHAGYO_SPEC || vars.JOVAHAGYO_ALAP }}
-          csatorna: ${{ vars.SLACK_CSATORNA }}
-          artifact_sha: ${{ needs.felderito-ujra.outputs.head_sha }}
-          osszefoglalo: ${{ steps.ossz.outputs.szoveg }}
-          link: ${{ github.server_url }}/${{ github.repository }}/blob/${{ needs.felderito-ujra.outputs.head_sha }}/lada/i${{ inputs.igeny }}/felderites.md
-          slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
-          github_token: ${{ github.token }}
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.2
-        with: { issue: "${{ inputs.igeny }}", allapot: jovahagyasra-var, megjegyzes: "Új változat a megjegyzés alapján; jóváhagyás kérve Slacken.", token: "${{ github.token }}" }
-
-  # ---------------------------------------------------------------------------------------------
-  # 2. fázis: spec → elfogad, illetve atnezes → megjegyzés: fejlesztő ügynök → teszt → PR → atnezes-kártya
-  # ---------------------------------------------------------------------------------------------
-  fejleszto:
-    needs: ellenorzes
-    if: needs.ellenorzes.outputs.folytat == 'spec-elfogad' || needs.ellenorzes.outputs.folytat == 'atnezes-megjegyzes'
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.2
-    permissions: { contents: write }
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/spec-utan.yml@v0.3
+    permissions: { contents: write, issues: write, statuses: write, actions: read }
     with:
-      agent: fejleszto
       igeny: ${{ inputs.igeny }}
       igenyfajl: ${{ needs.ellenorzes.outputs.igenyfajl }}
-      branch: lada/i${{ inputs.igeny }}
-      eszkozok: "Read,Grep,Glob,Write,Edit,Shell(npm),Shell(node),Shell(ls),Shell(cat)"
-      engedelyezett_utvonal: "src/ public/ test/ lada/i${{ inputs.igeny }}/"
-      kotelezo_kimenet: "lada/i${{ inputs.igeny }}/fejlesztes.md"
-      megjegyzes: ${{ inputs.megjegyzes }}
+      forras_sha: ${{ needs.felderito-ujra.outputs.head_sha }}
+      tipus: ${{ needs.ellenorzes.outputs.tipus }}
+      gyorsitosav: ${{ needs.ellenorzes.outputs.folytat == 'kerdes-valasz' && 'true' || 'false' }}
+      megjegyzes_volt: " (új változat a döntés alapján)"
+    secrets:
+      SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+
+  # ---------------------------------------------------------------------------------------------
+  # spec → elfogad, atnezes → megjegyzés: fejlesztési kör(ök) → PR → automatikus merge vagy atnezes-kártya
+  # ---------------------------------------------------------------------------------------------
+  kor1:
+    needs: ellenorzes
+    if: needs.ellenorzes.outputs.folytat == 'spec-elfogad' || needs.ellenorzes.outputs.folytat == 'atnezes-megjegyzes'
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/fejlesztes-kor.yml@v0.3
+    permissions: { contents: write, issues: write, statuses: write }
+    with:
+      igeny: ${{ inputs.igeny }}
+      igenyfajl: ${{ needs.ellenorzes.outputs.igenyfajl }}
+      megjegyzes: ${{ needs.ellenorzes.outputs.folytat == 'atnezes-megjegyzes' && needs.ellenorzes.outputs.megjegyzes || '' }}
+      kor: "1"
     secrets:
       CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
 
-  pr-es-atnezes:                               # kemény CI-kapu → PR nyitása/frissítése → atnezes-jóváhagyáskérés → vége
-    needs: [ellenorzes, fejleszto]
+  kor2:                                        # legfeljebb 1 automatikus javító kör az átnéző JAVITANDO verdiktje után
+    needs: [ellenorzes, kor1]
+    if: needs.kor1.outputs.verdikt == 'JAVITANDO' && needs.kor1.outputs.javithato == 'true'
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/fejlesztes-kor.yml@v0.3
+    permissions: { contents: write, issues: write, statuses: write }
+    with:
+      igeny: ${{ inputs.igeny }}
+      igenyfajl: ${{ needs.ellenorzes.outputs.igenyfajl }}
+      megjegyzes: |
+        A független átnéző javítási kérései (ADAT):
+        ${{ needs.kor1.outputs.javitando }}
+      kor: "2"
+    secrets:
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+
+  pr-es-dontes:
+    needs: [ellenorzes, kor1, kor2]
+    if: always() && needs.kor1.result == 'success' && (needs.kor2.result == 'success' || needs.kor2.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions: { contents: write, issues: write, pull-requests: write }
+    permissions: { contents: write, issues: write, pull-requests: write, statuses: write }
     env:
-      HEAD_SHA: ${{ needs.fejleszto.outputs.head_sha }}
       BRANCH: lada/i${{ inputs.igeny }}
       ALAP: ${{ github.event.repository.default_branch || 'main' }}
+      HEAD_SHA: ${{ needs.kor2.result == 'success' && needs.kor2.outputs.head_sha || needs.kor1.outputs.head_sha }}
+      NYERS: ${{ needs.kor2.result == 'success' && needs.kor2.outputs.verdikt || needs.kor1.outputs.verdikt }}
+      VEDETT: ${{ needs.kor2.result == 'success' && needs.kor2.outputs.vedett || needs.kor1.outputs.vedett }}
+      KAT: ${{ needs.kor2.result == 'success' && needs.kor2.outputs.kategoriak || needs.kor1.outputs.kategoriak }}
+      TESZT: ${{ needs.kor2.result == 'success' && needs.kor2.outputs.teszt || needs.kor1.outputs.teszt }}
+      OSSZ: ${{ needs.kor2.result == 'success' && needs.kor2.outputs.osszefoglalo || needs.kor1.outputs.osszefoglalo }}
+      ATNEZES: ${{ needs.kor2.result == 'success' && needs.kor2.outputs.atnezes || needs.kor1.outputs.atnezes }}
+      KOR: ${{ needs.kor2.result == 'success' && '2' || '1' }}
+      AUTOMERGE: ${{ vars.AUTOMERGE_ATNEZO }}
+      SLACK_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+      CSATORNA: ${{ vars.SLACK_CSATORNA }}
     steps:
-      - uses: actions/checkout@v4
-        with: { ref: "${{ needs.fejleszto.outputs.head_sha }}" }
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - name: "CI-kapu: npm ci && npm test (piros teszttel nincs PR)"
+      - id: v
+        name: "Hatásos verdikt (zárt irányban) és az automatikus merge feltétele"
         run: |
           set -euo pipefail
-          npm ci --no-audit --no-fund
-          set +e
-          npm test 2>&1 | tee "$RUNNER_TEMP/teszt.log"
-          rc=${PIPESTATUS[0]}
-          set -e
-          {
-            echo "### npm test (\`${HEAD_SHA:0:7}\`): $([ "$rc" -eq 0 ] && echo 'ZÖLD' || echo "PIROS (kód: $rc)")"
-            echo '```'; grep -E '^# (tests|suites|pass|fail|cancelled|skipped|todo)' "$RUNNER_TEMP/teszt.log" || true; echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          [ "$rc" -eq 0 ] || { echo "::error::Piros tesztek: nincs PR, nincs jóváhagyáskérés"; exit 1; }
-      - id: ossz
-        name: "Összefoglaló a lada/i<szám>/fejlesztes.md-ből"
-        run: |
-          set -euo pipefail
-          F="lada/i${IGENY}/fejlesztes.md"
-          test -s "$F" || { echo "::error::Hiányzik: $F"; exit 1; }
-          szoveg=$(awk '/^## +Összefoglaló/{f=1; next} /^## /{if(f) exit} f' "$F" | sed '/^[[:space:]]*$/d' | head -c 600)
-          [ -n "$szoveg" ] || szoveg=$(sed '/^[[:space:]]*$/d' "$F" | head -c 600)
-          { echo "szoveg<<OSSZ_VEGE"; printf '%s\n' "$szoveg"; echo "OSSZ_VEGE"; } >> "$GITHUB_OUTPUT"
-          teszt=$(grep -E '^# (pass|fail)' "$RUNNER_TEMP/teszt.log" | tr '\n' ' ' | sed 's/# //g; s/ *$//')
-          echo "teszt=${teszt:-zöld}" >> "$GITHUB_OUTPUT"
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Nincs érvényes változat"; exit 1; }
+          v="$NYERS"; [[ "$v" =~ ^(ELFOGADVA|JAVITANDO|KEZI_ATNEZES)$ ]] || v=KEZI_ATNEZES
+          [ "$v" = "JAVITANDO" ] && v=KEZI_ATNEZES          # a második JAVITANDO (vagy elfogyott kör) végleges kézi átnézés
+          [ "$VEDETT" != "false" ] && [ "$v" = "ELFOGADVA" ] && v=KEZI_ATNEZES
+          auto=nem; [ "$AUTOMERGE" = "igen" ] && [ "$v" = "ELFOGADVA" ] && [ "$VEDETT" = "false" ] && auto=igen
+          vedett_hu=nem; [ "$VEDETT" != "false" ] && vedett_hu="igen (${KAT:-ismeretlen})"
+          { echo "verdikt=$v"; echo "auto=$auto"; echo "vedett_hu=$vedett_hu"; } >> "$GITHUB_OUTPUT"
+          echo "### Döntés: verdikt=$v, védett=$vedett_hu, automerge=$auto ($KOR. kör)" >> "$GITHUB_STEP_SUMMARY"
       - id: pr
-        name: "Pull Request nyitása vagy frissítése (lada/i<szám> → fő ág)"
+        name: "Pull Request nyitása vagy frissítése (lada/i<szám> → fő ág, 'Igény: #N', NEM zárja le a jegyet)"
         env:
-          OSSZ: ${{ steps.ossz.outputs.szoveg }}
-          TESZT: ${{ steps.ossz.outputs.teszt }}
           SRV: ${{ github.server_url }}
+          V: ${{ steps.v.outputs.verdikt }}
+          VH: ${{ steps.v.outputs.vedett_hu }}
         run: |
           set -euo pipefail
           cim=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json title --jq '.title' | tr -d '\r\n' | head -c 120)
           B="$SRV/$GITHUB_REPOSITORY/blob/$HEAD_SHA/lada/i$IGENY"
           {
-            echo "## Összefoglaló"
-            printf '%s\n' "$OSSZ"
-            echo
+            echo "## Összefoglaló"; printf '%s\n' "$OSSZ"; echo
             echo "## Anyagok"
             echo "- Felderítés (elfogadott spec): [lada/i$IGENY/felderites.md]($B/felderites.md)"
             echo "- Fejlesztési jegyzet: [lada/i$IGENY/fejlesztes.md]($B/fejlesztes.md)"
+            echo "- Független átnézés: [lada/i$IGENY/atnezes.md]($B/atnezes.md)"
             echo
             echo "## Ellenőrzés"
-            echo "- \`npm test\`: zöld ($TESZT) a \`${HEAD_SHA:0:7}\` változaton – [futás]($SRV/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
-            echo "- Átnézés: Slack-jóváhagyás (\`atnezes\`); elfogadás után a pipeline squash-merge-el olvasztja be."
+            echo "- \`npm test\`: zöld ($TESZT) – [futás]($SRV/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+            echo "- Átnéző: **$V** ($KOR. kör) · Védett terület: **$VH**"
             echo
-            echo "Closes #$IGENY"
+            echo "Igény: #$IGENY"
             echo
             echo "_A PR-t a Ládaderbi – Ügyféltér projekt pipeline nyitotta (fejlesztő ügynök)._"
           } > "$RUNNER_TEMP/pr-torzs.md"
           szam=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
-          if [ -n "$szam" ]; then
-            gh pr edit "$szam" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/pr-torzs.md"
-            echo "Meglévő PR frissítve: #$szam"
+          if [ -n "$szam" ]; then gh pr edit "$szam" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/pr-torzs.md"
           else
-            gh pr create --repo "$GITHUB_REPOSITORY" --base "$ALAP" --head "$BRANCH" \
-              --title "#$IGENY: $cim" --body-file "$RUNNER_TEMP/pr-torzs.md"
+            gh pr create --repo "$GITHUB_REPOSITORY" --base "$ALAP" --head "$BRANCH" --title "#$IGENY: $cim" --body-file "$RUNNER_TEMP/pr-torzs.md"
             szam=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
           fi
           [ -n "$szam" ] || { echo "::error::A PR nem jött létre"; exit 1; }
           url=$(gh pr view "$szam" --repo "$GITHUB_REPOSITORY" --json url --jq .url)
-          echo "szam=$szam" >> "$GITHUB_OUTPUT"; echo "url=$url" >> "$GITHUB_OUTPUT"
+          [ "$VH" = "nem" ] || gh pr edit "$szam" --repo "$GITHUB_REPOSITORY" --add-label "kockazat:vedett" || true
+          { echo "**Független átnéző: $V** ($KOR. kör, változat \`${HEAD_SHA:0:7}\`)"; echo; printf '%s\n' "${ATNEZES:-(nincs összegzés)}"
+            echo; echo "<!-- atnezo $(jq -cn --arg v "$V" --arg s "$HEAD_SHA" --arg k "$KOR" '{verdikt:$v,sha:$s,kor:$k}') -->"; } > "$RUNNER_TEMP/atnezo-komment.md"
+          gh pr comment "$szam" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/atnezo-komment.md" || echo "::warning::Az átnéző kommentje nem írható"
+          { echo "szam=$szam"; echo "url=$url"
+            echo "kartya<<KARTYA_VEGE"; echo "*PR:* <$url|#$szam> · *npm test:* zöld ($TESZT)"; printf '%s\n' "$OSSZ" | head -c 500; echo; echo "KARTYA_VEGE"; } >> "$GITHUB_OUTPUT"
           echo "### PR: $url" >> "$GITHUB_STEP_SUMMARY"
-          {
-            echo "kartya<<KARTYA_VEGE"
-            echo "*PR:* <$url|#$szam> · *npm test:* zöld ($TESZT)"
-            printf '%s\n' "$OSSZ" | head -c 500
-            echo; echo "KARTYA_VEGE"
-          } >> "$GITHUB_OUTPUT"
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.2
+      # --- automatikus merge az előnézetre (AUTOMERGE_ATNEZO=igen, ELFOGADVA, nem védett) ---
+      - if: steps.v.outputs.auto == 'igen'
+        name: "Automatikus squash-merge (pontosan a vizsgált változattal)"
+        run: |
+          set -euo pipefail
+          gh pr merge "${{ steps.pr.outputs.szam }}" --repo "$GITHUB_REPOSITORY" --squash --delete-branch --match-head-commit "$HEAD_SHA"
+          gh issue close "$IGENY" --repo "$GITHUB_REPOSITORY" --reason completed --comment "Automatikusan beolvasztva (átnéző: ELFOGADVA, nem védett, CI zöld). v0.4-től a lezárás az átvétel/kiadás után történik." || true
+      - if: steps.v.outputs.auto == 'igen'
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
+        with:
+          issue: "${{ inputs.igeny }}"
+          allapot: kesz
+          megjegyzes: "Független átnéző: ELFOGADVA, nem védett, CI zöld → a ${{ steps.pr.outputs.url }} PR automatikusan beolvasztva (AUTOMERGE_ATNEZO=igen); az élő demó kb. 15 másodpercen belül frissül."
+          pr_url: "${{ steps.pr.outputs.url }}"
+          elonezet_url: "${{ vars.DEMO_URL }}"
+          token: "${{ github.token }}"
+          slack_token: "${{ secrets.SLACK_BOT_TOKEN }}"
+          csatorna: "${{ vars.SLACK_CSATORNA }}"
+      # --- különben: atnezes-kártya DM-ben ---
+      - if: steps.v.outputs.auto != 'igen'
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.3
         with:
           issue: ${{ inputs.igeny }}
           lepes: atnezes
-          jovahagyo: ${{ vars.JOVAHAGYO_ATNEZES || vars.JOVAHAGYO_ALAP }}
+          jovahagyo: ${{ env.VEDETT != 'false' && (vars.JOVAHAGYO_VEDETT || vars.JOVAHAGYO_ALAP) || (vars.JOVAHAGYO_ATNEZES || vars.JOVAHAGYO_ALAP) }}
           csatorna: ${{ vars.SLACK_CSATORNA }}
-          artifact_sha: ${{ needs.fejleszto.outputs.head_sha }}
+          artifact_sha: ${{ env.HEAD_SHA }}
           osszefoglalo: ${{ steps.pr.outputs.kartya }}
+          extra_info: "*Átnéző:* ${{ steps.v.outputs.verdikt }} · *Védett terület:* ${{ steps.v.outputs.vedett_hu }}"
+          vedett: ${{ env.VEDETT != 'false' && 'true' || 'false' }}
           link: ${{ steps.pr.outputs.url }}
           slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
           github_token: ${{ github.token }}
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.2
+      - if: steps.v.outputs.auto != 'igen'
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
         with:
           issue: "${{ inputs.igeny }}"
           allapot: jovahagyasra-var
-          megjegyzes: "Fejlesztés kész, a tesztek zöldek; PR: ${{ steps.pr.outputs.url }}. Átnézés (`atnezes`) kérve Slacken."
+          megjegyzes: "Fejlesztés kész, a tesztek zöldek; átnéző: ${{ steps.v.outputs.verdikt }}, védett terület: ${{ steps.v.outputs.vedett_hu }}. PR: ${{ steps.pr.outputs.url }}. Átnézés (`atnezes`) kérve Slacken."
+          pr_url: "${{ steps.pr.outputs.url }}"
           token: "${{ github.token }}"
+          slack_token: "${{ secrets.SLACK_BOT_TOKEN }}"
+          csatorna: "${{ vars.SLACK_CSATORNA }}"
 
   # ---------------------------------------------------------------------------------------------
-  # 2. fázis: atnezes → elfogad: beolvasztás a fő ágra
+  # atnezes → elfogad: beolvasztás a fő ágra
   # ---------------------------------------------------------------------------------------------
   beolvasztas:
     needs: ellenorzes
@@ -273,9 +297,17 @@ jobs:
     permissions: { contents: write, issues: write, pull-requests: write }
     env:
       BRANCH: lada/i${{ inputs.igeny }}
-      SLACK_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-      CSATORNA: ${{ vars.SLACK_CSATORNA }}
+      JOVAHAGYO_VEDETT: ${{ vars.JOVAHAGYO_VEDETT }}
     steps:
+      - name: "Védett terület: a döntő a JOVAHAGYO_VEDETT tagja-e (az audit-kommentből)"
+        run: |
+          set -euo pipefail
+          adat=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels,comments)
+          jq -e '[.labels[].name] | index("kockazat:vedett")' <<< "$adat" >/dev/null || exit 0
+          [ -n "$JOVAHAGYO_VEDETT" ] || { echo "::notice::Nincs JOVAHAGYO_VEDETT: a kártya jóváhagyója (JOVAHAGYO_ALAP) döntött"; exit 0; }
+          ki=$(jq -r --arg s "$ARTIFACT" '[.comments[].body | select(test("^\\*\\*Jóváhagyás:\\*\\* `atnezes` → \\*\\*elfogad\\*\\*")) | select(contains($s)) | capture("Slack-felhasználó `(?<u>[UW][A-Z0-9]+)`").u] | last // ""' <<< "$adat")
+          if [[ "$JOVAHAGYO_VEDETT" == C* ]]; then exit 0; fi
+          tr ',' '\n' <<< "${JOVAHAGYO_VEDETT// /}" | grep -qx "$ki" || { echo "::error::Védett területnél a döntő ($ki) nem a JOVAHAGYO_VEDETT tagja"; exit 1; }
       - id: m
         name: "A nyitott PR megkeresése és squash-merge (csak a jóváhagyott változattal)"
         run: |
@@ -285,33 +317,27 @@ jobs:
           [[ "${szam:-}" =~ ^[0-9]+$ ]] || { echo "::error::Nincs nyitott PR a(z) $BRANCH ágról"; exit 1; }
           [ "$fej" = "$ARTIFACT" ] || { echo "::error::A PR feje ($fej) nem a jóváhagyott változat ($ARTIFACT)"; exit 1; }
           gh pr merge "$szam" --repo "$GITHUB_REPOSITORY" --squash --delete-branch --match-head-commit "$ARTIFACT"
+          gh issue close "$IGENY" --repo "$GITHUB_REPOSITORY" --reason completed || true
           echo "szam=$szam" >> "$GITHUB_OUTPUT"; echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "### Beolvasztva: $url" >> "$GITHUB_STEP_SUMMARY"
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.2
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
         with:
           issue: "${{ inputs.igeny }}"
           allapot: kesz
           megjegyzes: "Átnézés elfogadva; a ${{ steps.m.outputs.url }} PR beolvasztva a fő ágra; az élő demó kb. 15 másodpercen belül magától frissül."
+          pr_url: "${{ steps.m.outputs.url }}"
+          elonezet_url: "${{ vars.DEMO_URL }}"
           token: "${{ github.token }}"
-      - name: Slack-értesítés
-        env:
-          PR_URL: ${{ steps.m.outputs.url }}
-          SRV: ${{ github.server_url }}
-        run: |
-          set -euo pipefail
-          [[ "$CSATORNA" =~ ^[CDGU][A-Z0-9]+$ ]] || { echo "::warning::Nincs érvényes SLACK_CSATORNA, az értesítés kimarad"; exit 0; }
-          demo="Az élő demó"; [ -n "$DEMO_URL" ] && demo="Az élő demó (<$DEMO_URL|ladaderbi-ugyfelter-demo>)"
-          szoveg=":white_check_mark: *<$SRV/$GITHUB_REPOSITORY/issues/$IGENY|#$IGENY>* beolvasztva a \`main\` ágra (<$PR_URL|PR>). $demo kb. 15 másodpercen belül magától frissül."
-          valasz=$(jq -n --arg ch "$CSATORNA" --arg t "$szoveg" '{channel:$ch, text:$t}' \
-                   | curl -fsS https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" \
-                       -H "Content-Type: application/json; charset=utf-8" --data @-)
-          [ "$(echo "$valasz" | jq -r .ok)" = "true" ] || echo "::warning::Slack hiba: $(echo "$valasz" | jq -r .error)"
+          slack_token: "${{ secrets.SLACK_BOT_TOKEN }}"
+          csatorna: "${{ vars.SLACK_CSATORNA }}"
 
   hiba-eseten:
-    needs: [ellenorzes, felderito-ujra, jovahagyast-ker-ujra, fejleszto, pr-es-atnezes, beolvasztas]
-    if: failure()
+    needs: [ellenorzes, felderito-ujra, spec-ujra, kor1, kor2, pr-es-dontes, beolvasztas]
+    if: >-
+      always() && (needs.ellenorzes.result == 'failure' || needs.felderito-ujra.result == 'failure' || needs.spec-ujra.result == 'failure'
+      || needs.kor1.result == 'failure' || needs.kor2.result == 'failure' || needs.pr-es-dontes.result == 'failure' || needs.beolvasztas.result == 'failure')
     runs-on: ubuntu-latest
-    permissions: { issues: write }
+    permissions: { contents: write, issues: write, actions: read }
     steps:
       - id: v
         run: |
@@ -319,9 +345,18 @@ jobs:
           if [ "$VESZFEK" = "true" ] || gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx 'allapot:stop'; then
             echo "lehet=nem" >> "$GITHUB_OUTPUT"; else echo "lehet=igen" >> "$GITHUB_OUTPUT"; fi
       - if: steps.v.outputs.lehet == 'igen'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.2
+        uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - if: steps.v.outputs.lehet == 'igen'
+        id: j
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/atado-jegyzet@v0.3
+        with: { issue: "${{ inputs.igeny }}", ok: "A(z) `${{ inputs.lepes }}` → `${{ inputs.eredmeny }}` feldolgozása hibával megállt.", token: "${{ github.token }}" }
+      - if: steps.v.outputs.lehet == 'igen'
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
         with:
           issue: "${{ inputs.igeny }}"
           allapot: emberhez
-          megjegyzes: "A pipeline hibával megállt: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          megjegyzes: "A pipeline hibával megállt: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} ${{ steps.j.outputs.url != '' && format('· átadó jegyzet: {0}', steps.j.outputs.url) || '' }}"
           token: "${{ github.token }}"
+          slack_token: "${{ secrets.SLACK_BOT_TOKEN }}"
+          csatorna: "${{ vars.SLACK_CSATORNA }}"

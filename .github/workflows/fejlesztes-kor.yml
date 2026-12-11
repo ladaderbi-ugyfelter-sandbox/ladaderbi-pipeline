@@ -1,0 +1,175 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/fejlesztes-kor.yml – újrahasznosítható workflow (v0.3).
+# Ládaderbi – Ügyféltér projekt pipeline: EGY fejlesztési kör.
+#   fejleszto (agent-run) → CI-kapu (npm ci && npm test, piros = megállás) → védett-kapu (git diff, AI nélkül)
+#   → független atnezo (más utasítás, a fejlesztői önértékelést nem látja; csak lada/i<N>/atnezes.md-t írhat)
+#   → zárt irányú kiértékelés: hibás / hiányzó verdikt = KEZI_ATNEZES; védett terület = legalább KEZI_ATNEZES.
+name: fejlesztes-kor
+on:
+  workflow_call:
+    inputs:
+      igeny:      { type: string, required: true }
+      igenyfajl:  { type: string, required: false, default: "" }
+      megjegyzes: { type: string, required: false, default: "" }   # ADAT (jóváhagyói megjegyzés vagy az átnéző javítási kérései)
+      kor:        { type: string, required: false, default: "1" }
+    secrets:
+      CURSOR_API_KEY: { required: true }
+    outputs:
+      head_sha:   { value: "${{ jobs.ertekel.outputs.head_sha }}" }
+      verdikt:    { value: "${{ jobs.ertekel.outputs.verdikt }}" }
+      javithato:  { value: "${{ jobs.ertekel.outputs.javithato }}" }
+      javitando:  { value: "${{ jobs.ertekel.outputs.javitando }}" }
+      atnezes:    { value: "${{ jobs.ertekel.outputs.atnezes }}" }
+      vedett:     { value: "${{ jobs.ci-es-vedett.outputs.vedett }}" }
+      kategoriak: { value: "${{ jobs.ci-es-vedett.outputs.kategoriak }}" }
+      teszt:      { value: "${{ jobs.ci-es-vedett.outputs.teszt }}" }
+      osszefoglalo: { value: "${{ jobs.ci-es-vedett.outputs.osszefoglalo }}" }
+
+permissions:
+  contents: read
+
+env:
+  IGENY: ${{ inputs.igeny }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  fejleszto:
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.3
+    permissions: { contents: write }
+    with:
+      agent: fejleszto
+      igeny: ${{ inputs.igeny }}
+      igenyfajl: ${{ inputs.igenyfajl }}
+      branch: lada/i${{ inputs.igeny }}
+      eszkozok: "Read,Grep,Glob,Write,Edit,Shell(npm),Shell(node),Shell(ls),Shell(cat)"
+      engedelyezett_utvonal: "src/ public/ test/ lada/i${{ inputs.igeny }}/"
+      kotelezo_kimenet: "lada/i${{ inputs.igeny }}/fejlesztes.md"
+      megjegyzes: ${{ inputs.megjegyzes }}
+      kor: ${{ inputs.kor }}
+    secrets:
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+
+  ci-es-vedett:                                # kemény CI-kapu + védett-kapu + az átnéző bemenete (diff)
+    needs: fejleszto
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: read, issues: write, statuses: write }
+    outputs:
+      vedett: ${{ steps.v.outputs.vedett }}
+      kategoriak: ${{ steps.v.outputs.kategoriak }}
+      teszt: ${{ steps.t.outputs.teszt }}
+      osszefoglalo: ${{ steps.o.outputs.szoveg }}
+      artifact: ${{ steps.d.outputs.artifact }}
+    env:
+      HEAD_SHA: ${{ needs.fejleszto.outputs.head_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.fejleszto.outputs.head_sha }}", fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - id: t
+        name: "CI-kapu: npm ci && npm test (piros teszttel nincs PR)"
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          set +e
+          npm test 2>&1 | tee "$RUNNER_TEMP/teszt.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### npm test (\`${HEAD_SHA:0:7}\`): $([ "$rc" -eq 0 ] && echo 'ZÖLD' || echo "PIROS (kód: $rc)")"
+            echo '```'; grep -E '^# (tests|suites|pass|fail|cancelled|skipped|todo)' "$RUNNER_TEMP/teszt.log" || true; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" -eq 0 ] || { echo "::error::Piros tesztek: nincs PR, nincs jóváhagyáskérés"; exit 1; }
+          teszt=$(grep -E '^# (pass|fail)' "$RUNNER_TEMP/teszt.log" | tr '\n' ' ' | sed 's/# //g; s/ *$//')
+          echo "teszt=${teszt:-zöld}" >> "$GITHUB_OUTPUT"
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state=success -f context="ladaderbi/ci-kapu" -f description="npm test zöld" >/dev/null 2>&1 || true
+      - id: o
+        run: |
+          set -euo pipefail
+          F="lada/i${IGENY}/fejlesztes.md"
+          szoveg=$(awk '/^## +Összefoglaló/{f=1; next} /^## /{if(f) exit} f' "$F" | sed '/^[[:space:]]*$/d' | head -c 600)
+          [ -n "$szoveg" ] || szoveg=$(sed '/^[[:space:]]*$/d' "$F" | head -c 600)
+          { echo "szoveg<<OSSZ_VEGE"; printf '%s\n' "$szoveg"; echo "OSSZ_VEGE"; } >> "$GITHUB_OUTPUT"
+      - id: v
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/vedett-kapu@v0.3
+        with: { issue: "${{ inputs.igeny }}", token: "${{ github.token }}" }
+      - id: d
+        name: "Az átnéző bemenete: a változás diffje (a fejlesztői önértékelés nélkül)"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/atnezo-be"
+          git diff "origin/main...HEAD" -- . ":(exclude)lada/i${IGENY}/fejlesztes.md" > "$RUNNER_TEMP/atnezo-be/diff.patch"
+          git diff --stat "origin/main...HEAD" > "$RUNNER_TEMP/atnezo-be/diff-stat.txt"
+          grep -E '^# (tests|pass|fail)' "$RUNNER_TEMP/teszt.log" > "$RUNNER_TEMP/atnezo-be/teszt.txt" 2>/dev/null || true
+          echo "artifact=atnezo-be-i${IGENY}-kor${{ inputs.kor }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.d.outputs.artifact }}
+          path: ${{ runner.temp }}/atnezo-be/
+          retention-days: 7
+
+  atnezo:                                      # független átnéző: olvas, és csak az atnezes.md-t írhatja
+    needs: [fejleszto, ci-es-vedett]
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.3
+    permissions: { contents: write }
+    with:
+      agent: atnezo
+      igeny: ${{ inputs.igeny }}
+      igenyfajl: ${{ inputs.igenyfajl }}
+      branch: lada/i${{ inputs.igeny }}
+      eszkozok: "Read,Grep,Glob,Write"
+      engedelyezett_utvonal: "lada/i${{ inputs.igeny }}/atnezes.md"
+      kotelezo_kimenet: "lada/i${{ inputs.igeny }}/atnezes.md"
+      elrejtett_utvonal: "lada/i${{ inputs.igeny }}/fejlesztes.md"
+      bemenet_artifact: ${{ needs.ci-es-vedett.outputs.artifact }}
+      hibaturo: true
+      kor: ${{ inputs.kor }}
+      utasitas_kiegeszites: |
+        A változás diffje: `.ladaderbi-be/diff.patch` (összesítő: `.ladaderbi-be/diff-stat.txt`, tesztösszegző: `.ladaderbi-be/teszt.txt`).
+        Az elfogadott spec: `lada/i${{ inputs.igeny }}/felderites.md`. A gépi védett-kapu eredménye: vedett=${{ needs.ci-es-vedett.outputs.vedett }}.
+        Egyetlen kimeneted: `lada/i${{ inputs.igeny }}/atnezes.md`, első sora pontosan `VERDIKT: ELFOGADVA`, `VERDIKT: JAVITANDO` vagy `VERDIKT: KEZI_ATNEZES`.
+    secrets:
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+
+  ertekel:                                     # zárt irányú, determinisztikus kiértékelés
+    needs: [fejleszto, ci-es-vedett, atnezo]
+    if: always() && needs.ci-es-vedett.result == 'success'
+    runs-on: ubuntu-latest
+    permissions: { contents: read, statuses: write }
+    outputs:
+      head_sha: ${{ steps.e.outputs.head_sha }}
+      verdikt: ${{ steps.e.outputs.verdikt }}
+      javithato: ${{ steps.e.outputs.javithato }}
+      javitando: ${{ steps.e.outputs.javitando }}
+      atnezes: ${{ steps.e.outputs.atnezes }}
+    steps:
+      - id: h
+        env:
+          ATNEZO_SHA: ${{ needs.atnezo.outputs.head_sha }}
+          FEJLESZTO_SHA: ${{ needs.fejleszto.outputs.head_sha }}
+        run: |
+          if [[ "$ATNEZO_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "sha=$ATNEZO_SHA" >> "$GITHUB_OUTPUT"; else echo "sha=$FEJLESZTO_SHA" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        with: { ref: "${{ steps.h.outputs.sha }}" }
+      - id: e
+        env:
+          SIKERES: ${{ needs.atnezo.outputs.sikeres }}
+          NYERS: ${{ needs.atnezo.outputs.verdikt }}
+          VEDETT: ${{ needs.ci-es-vedett.outputs.vedett }}
+          KOR: ${{ inputs.kor }}
+          SHA: ${{ steps.h.outputs.sha }}
+        run: |
+          set -euo pipefail
+          A="lada/i${IGENY}/atnezes.md"
+          v=KEZI_ATNEZES
+          if [ "$SIKERES" = "true" ] && [[ "$NYERS" =~ ^(ELFOGADVA|JAVITANDO|KEZI_ATNEZES)$ ]] && [ -s "$A" ]; then v="$NYERS"; fi
+          if [ "$VEDETT" != "false" ] && [ "$v" = "ELFOGADVA" ]; then v=KEZI_ATNEZES; fi   # a gépi kapu felülírja az ügynököt
+          max=$(yq -r '.atnezes.max_javito_kor // 1' .pipeline/model-routing.yml 2>/dev/null || echo 1)
+          javithato=false; [ "$v" = "JAVITANDO" ] && [ "$KOR" -le "$max" ] && javithato=true
+          echo "### Átnéző ($KOR. kör): nyers='${NYERS:-–}', hatásos=$v, védett=$VEDETT, javítható=$javithato" >> "$GITHUB_STEP_SUMMARY"
+          { echo "head_sha=$SHA"; echo "verdikt=$v"; echo "javithato=$javithato"
+            echo "javitando<<J_VEGE"; [ -s "$A" ] && awk '/^## +Javítandó/{f=1; next} /^## /{if(f) exit} f' "$A" | sed '/^[[:space:]]*$/d' | head -c 2500; echo; echo "J_VEGE"
+            echo "atnezes<<A_VEGE"; [ -s "$A" ] && awk '/^## +Összegzés/{f=1; next} /^## /{if(f) exit} f' "$A" | sed '/^[[:space:]]*$/d' | head -c 1200; echo; echo "A_VEGE"
+          } >> "$GITHUB_OUTPUT"
+          case "$v" in ELFOGADVA) st=success;; JAVITANDO) st=failure;; *) st=pending;; esac
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$st" -f context="ladaderbi/atnezo" -f description="Átnéző: $v" >/dev/null 2>&1 || true

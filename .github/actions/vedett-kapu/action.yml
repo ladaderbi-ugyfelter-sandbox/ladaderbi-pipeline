@@ -1,0 +1,68 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/vedett-kapu – védett területek gépi kapuja (v0.3).
+# Determinisztikus, AI nélkül: git diff (alap...HEAD) a .pipeline/vedett-teruletek.yml útvonal- és tartalommintáira.
+# Előfeltétel: a hívó checkoutolta a vizsgált változatot fetch-depth: 0-val.
+# Zárt irányba hibázik: hibás konfiguráció vagy sikertelen git diff → vedett=true.
+name: vedett-kapu
+description: Védett területek (adatbázis-séma, jogosultság, személyes adat, licenc, külső kapcsolat, telepítés, ügynök-utasítás) gépi ellenőrzése.
+inputs:
+  issue:   { description: "Issue száma", required: true }
+  token:   { description: "GitHub token (issues/pull-requests: write, statuses: write)", required: true }
+  konfig:  { description: "A védett területek fájlja", required: false, default: ".pipeline/vedett-teruletek.yml" }
+  alap:    { description: "Alap ág", required: false, default: "main" }
+  fajlok:  { description: "Ha meg van adva (soronként egy útvonal), a diff helyett ezt a listát vizsgálja (csak útvonalminták)", required: false, default: "" }
+  pr:      { description: "PR száma (ha van, ide is kerül címke és komment)", required: false, default: "" }
+  jelol:   { description: "true: címke (kockazat:vedett) + <!-- vedett-kapu --> komment + commit-státusz", required: false, default: "true" }
+outputs:
+  vedett:     { description: "true | false", value: "${{ steps.k.outputs.vedett }}" }
+  kategoriak: { description: "Érintett kategóriák vesszővel", value: "${{ steps.k.outputs.kategoriak }}" }
+  fajlok:     { description: "Érintett fájlok vesszővel", value: "${{ steps.k.outputs.fajlok }}" }
+runs:
+  using: composite
+  steps:
+    - id: k
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ github.repository }}
+        ISSUE: ${{ inputs.issue }}
+        KONFIG: ${{ inputs.konfig }}
+        ALAP: ${{ inputs.alap }}
+        FAJLOK: ${{ inputs.fajlok }}
+        PR: ${{ inputs.pr }}
+        JELOL: ${{ inputs.jelol }}
+        AP: ${{ github.action_path }}
+      run: |
+        set -uo pipefail
+        [[ "$ISSUE" =~ ^[0-9]+$ ]] || { echo "::error::Érvénytelen issue"; exit 1; }
+        T="$RUNNER_TEMP/vedett-kapu"; mkdir -p "$T"
+        echo '{}' > "$T/konfig.json"
+        yq -o=json '.' "$KONFIG" > "$T/konfig.json" 2>/dev/null || echo "::warning::A $KONFIG nem olvasható: zárt irányú hiba"
+        : > "$T/src.patch"
+        if [ -n "$FAJLOK" ]; then
+          printf '%s\n' "$FAJLOK" | sed 's/^[[:space:]`-]*//; s/[`[:space:]].*$//' | sed '/^$/d' > "$T/fajlok.txt"
+        else
+          git fetch -q origin "$ALAP" 2>/dev/null || true
+          if ! git diff --name-only "origin/$ALAP...HEAD" > "$T/fajlok.txt"; then
+            echo "::warning::A git diff nem futott le: zárt irányú hiba"; echo '{}' > "$T/konfig.json"
+          fi
+          git diff -U0 "origin/$ALAP...HEAD" -- src/ > "$T/src.patch" 2>/dev/null || true
+        fi
+        e=$(python3 "$AP/vedett_kapu.py" "$T/konfig.json" "$T/fajlok.txt" "$T/src.patch")
+        vedett=$(jq -r '.vedett' <<< "$e"); kat=$(jq -r '.kategoriak | join(",")' <<< "$e"); f=$(jq -r '.fajlok | join(",")' <<< "$e" | head -c 900)
+        { echo "vedett=$vedett"; echo "kategoriak=$kat"; echo "fajlok=$f"; } >> "$GITHUB_OUTPUT"
+        echo "### Védett-kapu: vedett=$vedett ${kat:+(kategóriák: $kat)}" >> "$GITHUB_STEP_SUMMARY"
+        [ "$JELOL" = "true" ] || exit 0
+        sha=$(git rev-parse HEAD)
+        if [ "$vedett" = "true" ]; then
+          gh issue edit "$ISSUE" --repo "$REPO" --add-label "kockazat:vedett" || echo "::warning::A címke nem tehető ki"
+          cel="$ISSUE"; [[ "$PR" =~ ^[0-9]+$ ]] && { cel="$PR"; gh pr edit "$PR" --repo "$REPO" --add-label "kockazat:vedett" || true; }
+          gh issue comment "$cel" --repo "$REPO" --body "**Védett-kapu:** a változás védett területet érint (\`$kat\`): kézi mérnöki átnézés kötelező, automatikus beolvasztás nincs.
+        <!-- vedett-kapu $(jq -c --arg s "$sha" '{vedett, kategoriak, fajlok, sha:$s}' <<< "$e") -->" || echo "::warning::A komment nem írható"
+          allapot=pending; leir="Védett terület: kézi jóváhagyás kell"
+        else
+          gh issue edit "$ISSUE" --repo "$REPO" --remove-label "kockazat:vedett" >/dev/null 2>&1 || true
+          allapot=success; leir="Nem érint védett területet"
+        fi
+        gh api "repos/$REPO/statuses/$sha" -f state="$allapot" -f context="ladaderbi/vedett-kapu" -f description="$leir" >/dev/null 2>&1 \
+          || echo "::warning::A commit-státusz nem írható (statuses: write kell)"
+        exit 0

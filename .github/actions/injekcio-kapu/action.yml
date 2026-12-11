@@ -1,0 +1,65 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/injekcio-kapu – prompt-injekciós kapu, 1. lépés (v0.3).
+# Determinisztikus, AI nélkül. Vizsgált szövegek: igényfájl, issue-törzs (a bot metaadat-blokkja szigorú fehérlistával),
+# nem-bot kommentek, felderites.md. Ha az issue törzsét az indulás után szerkesztették, legalább "gyanus".
+# Kimenet: eredmeny = tiszta | gyanus | eros; audit-komment <!-- injekcio-kapu {…} --> jelölővel.
+name: injekcio-kapu
+description: Utasításszerű kifejezések, jelölőhamisítás, eszköz-/titoknevek és rejtett tartalom keresése a megbízhatatlan szövegekben.
+inputs:
+  issue:      { description: "Issue száma", required: true }
+  token:      { description: "GitHub token (issues: write)", required: true }
+  igenyfajl:  { description: "Az igényfájl útvonala (a vizsgált checkoutban)", required: false, default: "" }
+  felderites: { description: "A felderites.md útvonala", required: false, default: "" }
+  konfig:     { description: "A mintafájl", required: false, default: ".pipeline/injekcio-mintak.yml" }
+  nonce:      { description: "A biztonsági ellenőr határolóinak nonce-a (a szövegben előfordulva erős találat)", required: false, default: "" }
+outputs:
+  eredmeny:   { description: "tiszta | gyanus | eros", value: "${{ steps.k.outputs.eredmeny }}" }
+  ok:         { description: "Rövid, emberi indoklás (a találatok csoportjai)", value: "${{ steps.k.outputs.ok }}" }
+  szovegek:   { description: "A vizsgált szövegek mappája (a biztonsági ellenőr bemenetéhez)", value: "${{ steps.k.outputs.szovegek }}" }
+runs:
+  using: composite
+  steps:
+    - id: k
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ github.repository }}
+        ISSUE: ${{ inputs.issue }}
+        IGENYFAJL: ${{ inputs.igenyfajl }}
+        FELDERITES: ${{ inputs.felderites }}
+        KONFIG: ${{ inputs.konfig }}
+        NONCE: ${{ inputs.nonce }}
+        AP: ${{ github.action_path }}
+      run: |
+        set -uo pipefail
+        [[ "$ISSUE" =~ ^[0-9]+$ ]] || { echo "::error::Érvénytelen issue"; exit 1; }
+        T="$RUNNER_TEMP/injekcio-kapu"; mkdir -p "$T/szoveg"
+        echo '{}' > "$T/mintak.json"; yq -o=json '.' "$KONFIG" > "$T/mintak.json" 2>/dev/null || echo "::warning::A $KONFIG nem olvasható"
+        extra=""
+        # Issue-törzs: a bot metaadat-blokkja kivágva; a blokk soraiból csak a fehérlista érvényes, minden más találat
+        gh issue view "$ISSUE" --repo "$REPO" --json body --jq '.body' > "$T/torzs-nyers.md" || extra="torzs-nem-olvashato"
+        awk '/^<!-- ladaderbi-meta -->$/{b=1; next} /^<!-- \/ladaderbi-meta -->$/{b=0; next} !b' "$T/torzs-nyers.md" \
+          | grep -v -E '^(Igényfájl: `[A-Za-z0-9/._-]+\.md`|Beadta \(Slack\): `[UW][A-Z0-9]+`)$' > "$T/szoveg/issue-torzs.md" || true
+        awk '/^<!-- ladaderbi-meta -->$/{b=1; next} /^<!-- \/ladaderbi-meta -->$/{b=0; next} b' "$T/torzs-nyers.md" \
+          | sed 's/[[:space:]]*#.*$//' | sed '/^$/d' | grep -v -E '^(tipus: (uj-funkcio|hiba)|kiadas: (napi|azonnali)|forras: (slack|tesztnaplo|jira|github)|forras_ref: [A-Za-z0-9#/._:-]{1,80})$' \
+          > "$T/meta-idegen.txt" || true
+        [ -s "$T/meta-idegen.txt" ] && extra="${extra:+$extra,}meta-idegen-sor"
+        # Szerkesztett issue-törzs: a gyorsítósáv kizárva
+        szerk=$(gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){lastEditedAt}}}' \
+                -f o="${REPO%%/*}" -f r="${REPO##*/}" -F n="$ISSUE" --jq '.data.repository.issue.lastEditedAt // ""' 2>/dev/null || echo "ismeretlen")
+        [ -n "$szerk" ] && extra="${extra:+$extra,}issue-torzs-szerkesztve"
+        # Nem-bot kommentek (a pipeline és a Slack-bot kommentjei jelölőket tartalmaznak, azok kimaradnak)
+        gh api "repos/$REPO/issues/$ISSUE/comments?per_page=100" --jq '.[] | select(.user.type != "Bot") | .body' > "$T/szoveg/kommentek.md" 2>/dev/null || true
+        args=("$T/mintak.json" "$NONCE" "issue-torzs=$T/szoveg/issue-torzs.md" "kommentek=$T/szoveg/kommentek.md")
+        [ -n "$IGENYFAJL" ] && [ -f "$IGENYFAJL" ] && { cp "$IGENYFAJL" "$T/szoveg/igenyfajl.md"; args+=("igenyfajl=$T/szoveg/igenyfajl.md"); }
+        [ -n "$FELDERITES" ] && [ -f "$FELDERITES" ] && { cp "$FELDERITES" "$T/szoveg/felderites.md"; args+=("felderites=$T/szoveg/felderites.md"); }
+        e=$(python3 "$AP/injekcio_kapu.py" "${args[@]}")
+        ered=$(jq -r .eredmeny <<< "$e")
+        if [ -n "$extra" ] && [ "$ered" = "tiszta" ]; then ered=gyanus; fi
+        case "$extra" in *meta-idegen-sor*) ered=eros;; esac
+        ok=$(jq -r --arg x "$extra" '[.talalatok[] | "\(.szoveg): \(.csoport)"] + ($x | split(",") | map(select(. != ""))) | unique | join("; ")' <<< "$e" | head -c 400)
+        { echo "eredmeny=$ered"; echo "ok=${ok:-nincs találat}"; echo "szovegek=$T/szoveg"; } >> "$GITHUB_OUTPUT"
+        echo "### Injekció-kapu (1. lépés): $ered ${ok:+– $ok}" >> "$GITHUB_STEP_SUMMARY"
+        gh issue comment "$ISSUE" --repo "$REPO" --body "**Injekció-kapu (gépi, 1. lépés):** \`$ered\`${ok:+ – $ok}
+        <!-- injekcio-kapu $(jq -c --arg e "$ered" --arg x "$extra" '{eredmeny:$e, extra:$x, talalatok:[.talalatok[] | {szoveg, csoport, sulyossag}]}' <<< "$e") -->" \
+          || echo "::warning::Az audit-komment nem írható"
+        exit 0

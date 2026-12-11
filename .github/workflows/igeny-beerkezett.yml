@@ -1,16 +1,19 @@
 # ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/igeny-beerkezett.yml – újrahasznosítható workflow.
-# Ládaderbi – Ügyféltér projekt pipeline, MVP (1. fázis):
-#   bemenet + vészfék + STOP → gépi spec-kapu → felderítő ügynök (Cursor CLI) → jóváhagyáskérés Slacken → VÉGE.
+# Ládaderbi – Ügyféltér projekt pipeline, v0.3 („Kapuk és belépés”):
+#   bemenet + vészfék + STOP → metaadat-blokk → címkék (tipus:*, kiadas:azonnali, forras:*) → gépi spec-kapu
+#   → felderítő ügynök → spec-utan.yml: kérdés | tipus:hiba gyorsítósáv (injekció-kapu + biztonsági ellenőr) | spec jóváhagyás (DM)
 # A workflow a jóváhagyásra NEM vár: a választ a Slack-bot repository_dispatch-csel küldi (jovahagyas_megerkezett).
-# A 2. fázisban ide jön a tervező és az Őr terv-kapuja a felderítő és a jóváhagyáskérés közé.
-# A projekt-repóban egy vékony hívó indítja (pipeline-igeny.yml). A client_payload megbízhatatlan bemenet:
-# soha nem kerül közvetlenül `run:` sorba, csak validált env-en át.
+# A client_payload és az issue törzse megbízhatatlan bemenet: csak validált env-en át, szigorú fehérlistával.
 name: igeny-beerkezett
 on:
   workflow_call:
     inputs:
-      igeny:     { type: string, required: true }   # issue száma
-      igenyfajl: { type: string, required: true }   # pl. igenyek/I-01.md a projekt-repóban
+      igeny:      { type: string, required: true }   # issue száma
+      igenyfajl:  { type: string, required: true }   # pl. igenyek/I-01.md a projekt-repóban
+      tipus:      { type: string, required: false, default: "uj-funkcio" }   # uj-funkcio | hiba
+      kiadas:     { type: string, required: false, default: "napi" }         # napi | azonnali (v0.4-től hat)
+      forras:     { type: string, required: false, default: "slack" }        # slack | tesztnaplo | jira | github
+      forras_ref: { type: string, required: false, default: "" }
     secrets:
       SLACK_BOT_TOKEN: { required: true }
       CURSOR_API_KEY:  { required: true }           # futtató: Cursor CLI (lásd agent-run.yml)
@@ -30,6 +33,7 @@ jobs:
     permissions: { contents: read, issues: write }
     outputs:
       branch: ${{ steps.b.outputs.branch }}
+      tipus: ${{ steps.m.outputs.tipus }}
     steps:
       - name: "Bemenet, vészfék, STOP"
         run: |
@@ -40,6 +44,31 @@ jobs:
           [ "$VESZFEK" != "true" ]                    || { echo "::error::VÉSZFÉK: minden áll"; exit 1; }
           if gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx 'allapot:stop'; then
             echo "::error::STOP alatt álló igény"; exit 1; fi
+      - id: m
+        name: "Metaadat (fehérlista): hatásos érték = címke VAGY blokk VAGY bemenet; a blokkból címke lesz"
+        env:
+          IN_TIPUS: ${{ inputs.tipus }}
+          IN_KIADAS: ${{ inputs.kiadas }}
+          IN_FORRAS: ${{ inputs.forras }}
+        run: |
+          set -euo pipefail
+          adat=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json body,labels)
+          blokk=$(jq -r '.body' <<< "$adat" | awk '/^<!-- ladaderbi-meta -->$/{b=1; next} /^<!-- \/ladaderbi-meta -->$/{b=0} b' | sed 's/[[:space:]]*#.*$//')
+          mt=$(sed -n 's/^tipus: \(uj-funkcio\|hiba\)$/\1/p' <<< "$blokk" | head -1)
+          mk=$(sed -n 's/^kiadas: \(napi\|azonnali\)$/\1/p' <<< "$blokk" | head -1)
+          mf=$(sed -n 's/^forras: \(slack\|tesztnaplo\|jira\|github\)$/\1/p' <<< "$blokk" | head -1)
+          cimkek=$(jq -r '[.labels[].name] | join(" ")' <<< "$adat")
+          tipus=uj-funkcio
+          { [[ " $cimkek " == *" tipus:hiba "* ]] || [ "$mt" = "hiba" ] || [ "$IN_TIPUS" = "hiba" ]; } && tipus=hiba
+          kiadas=napi
+          { [[ " $cimkek " == *" kiadas:azonnali "* ]] || [ "$mk" = "azonnali" ] || [ "$IN_KIADAS" = "azonnali" ]; } && kiadas=azonnali
+          forras="${mf:-$IN_FORRAS}"; [[ "$forras" =~ ^(slack|tesztnaplo|jira|github)$ ]] || forras=slack
+          args=(--add-label "tipus:$tipus" --add-label "forras:$forras")
+          [ "$tipus" = "hiba" ] && args+=(--remove-label "tipus:uj-funkcio") || args+=(--remove-label "tipus:hiba")
+          [ "$kiadas" = "azonnali" ] && args+=(--add-label "kiadas:azonnali")
+          gh issue edit "$IGENY" --repo "$GITHUB_REPOSITORY" "${args[@]}" || echo "::warning::A címkék nem szinkronizálhatók (hiányzó címke? scripts/create-labels.sh)"
+          echo "tipus=$tipus" >> "$GITHUB_OUTPUT"
+          echo "### Típus: $tipus · kiadás: $kiadas · forrás: $forras" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
       - name: "Spec-kapu (gépi, AI nélkül): a kötelező szakaszok megvannak-e"
         run: |
@@ -47,12 +76,12 @@ jobs:
           bash ./.pipeline/spec-kapu.sh "$FAJL"
       - id: b
         run: echo "branch=lada/i${IGENY}" >> "$GITHUB_OUTPUT"
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.2
-        with: { issue: "${{ inputs.igeny }}", allapot: felderites, megjegyzes: "Spec-kapu rendben, a felderítő ügynök indul.", token: "${{ github.token }}" }
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
+        with: { issue: "${{ inputs.igeny }}", allapot: felderites, megjegyzes: "Spec-kapu rendben, a felderítő ügynök indul.", token: "${{ github.token }}", slack_token: "${{ secrets.SLACK_BOT_TOKEN }}", csatorna: "${{ vars.SLACK_CSATORNA }}" }
 
-  felderito:                                   # csak olvas, a feltárási összefoglalót a láda mappájába írja
+  felderito:                                   # csak olvas; a feltárást (és opcionálisan egy kérdést) a láda mappájába írja
     needs: elofeltetelek
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.2
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.3
     permissions: { contents: write }           # a hívott workflow legfeljebb ennyit kaphat
     with:
       agent: felderito
@@ -62,43 +91,29 @@ jobs:
       eszkozok: "Read,Grep,Glob,Write"
       engedelyezett_utvonal: "lada/i${{ inputs.igeny }}/"
       kotelezo_kimenet: "lada/i${{ inputs.igeny }}/felderites.md"
+      utasitas_kiegeszites: "Az igény típusa: ${{ needs.elofeltetelek.outputs.tipus }}."
     secrets:
       CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
 
-  jovahagyast-ker:                             # itt a workflow véget ér: nincs várakozó job
+  dontes:                                      # kérdés | gyorsítósáv | emberhez | spec jóváhagyás – utána a workflow véget ér
     needs: [elofeltetelek, felderito]
-    runs-on: ubuntu-latest
-    permissions: { contents: read, issues: write }
-    steps:
-      - uses: actions/checkout@v4
-        with: { ref: "${{ needs.felderito.outputs.head_sha }}" }
-      - id: ossz
-        name: Összefoglaló a felderítés eredményéből (ügyféladat nélkül)
-        run: |
-          set -euo pipefail
-          F="lada/i${IGENY}/felderites.md"
-          szoveg=$(awk '/^## +Összefoglaló/{f=1; next} /^## /{if(f) exit} f' "$F" | sed '/^[[:space:]]*$/d' | head -c 600)
-          [ -n "$szoveg" ] || szoveg=$(sed '/^[[:space:]]*$/d' "$F" | head -c 600)
-          { echo "szoveg<<OSSZ_VEGE"; printf '%s\n' "$szoveg"; echo "OSSZ_VEGE"; } >> "$GITHUB_OUTPUT"
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.2
-        with:
-          issue: ${{ inputs.igeny }}
-          lepes: spec
-          jovahagyo: ${{ vars.JOVAHAGYO_SPEC || vars.JOVAHAGYO_ALAP }}    # konfigurált Slack U… vagy C… azonosító
-          csatorna: ${{ vars.SLACK_CSATORNA }}
-          artifact_sha: ${{ needs.felderito.outputs.head_sha }}
-          osszefoglalo: ${{ steps.ossz.outputs.szoveg }}
-          link: ${{ github.server_url }}/${{ github.repository }}/blob/${{ needs.felderito.outputs.head_sha }}/lada/i${{ inputs.igeny }}/felderites.md
-          slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
-          github_token: ${{ github.token }}
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.2
-        with: { issue: "${{ inputs.igeny }}", allapot: jovahagyasra-var, megjegyzes: "Jóváhagyás kérve Slacken; válaszig a folyamat áll.", token: "${{ github.token }}" }
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/spec-utan.yml@v0.3
+    permissions: { contents: write, issues: write, statuses: write, actions: read }
+    with:
+      igeny: ${{ inputs.igeny }}
+      igenyfajl: ${{ inputs.igenyfajl }}
+      forras_sha: ${{ needs.felderito.outputs.head_sha }}
+      tipus: ${{ needs.elofeltetelek.outputs.tipus }}
+      gyorsitosav: "true"
+    secrets:
+      SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
 
-  hiba-eseten:                                 # bármely hiba: a láda emberhez kerül és áll (STOP-ot és vészféket nem írja felül)
-    needs: [elofeltetelek, felderito, jovahagyast-ker]
-    if: failure()
+  hiba-eseten:                                 # bármely hiba: átadó jegyzet, a láda emberhez kerül és áll (STOP-ot és vészféket nem írja felül)
+    needs: [elofeltetelek, felderito, dontes]
+    if: always() && (needs.elofeltetelek.result == 'failure' || needs.felderito.result == 'failure' || needs.dontes.result == 'failure')
     runs-on: ubuntu-latest
-    permissions: { issues: write }
+    permissions: { contents: write, issues: write, actions: read }
     steps:
       - id: v
         run: |
@@ -106,9 +121,18 @@ jobs:
           if [ "$VESZFEK" = "true" ] || gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx 'allapot:stop'; then
             echo "lehet=nem" >> "$GITHUB_OUTPUT"; else echo "lehet=igen" >> "$GITHUB_OUTPUT"; fi
       - if: steps.v.outputs.lehet == 'igen'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.2
+        uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - if: steps.v.outputs.lehet == 'igen'
+        id: j
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/atado-jegyzet@v0.3
+        with: { issue: "${{ inputs.igeny }}", ok: "Az igény-beérkezési folyamat hibával megállt.", token: "${{ github.token }}" }
+      - if: steps.v.outputs.lehet == 'igen'
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.3
         with:
           issue: "${{ inputs.igeny }}"
           allapot: emberhez
-          megjegyzes: "A pipeline hibával megállt: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          megjegyzes: "A pipeline hibával megállt: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} ${{ steps.j.outputs.url != '' && format('· átadó jegyzet: {0}', steps.j.outputs.url) || '' }}"
           token: "${{ github.token }}"
+          slack_token: "${{ secrets.SLACK_BOT_TOKEN }}"
+          csatorna: "${{ vars.SLACK_CSATORNA }}"
