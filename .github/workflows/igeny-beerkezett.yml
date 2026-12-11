@@ -47,12 +47,12 @@ jobs:
           bash ./.pipeline/spec-kapu.sh "$FAJL"
       - id: b
         run: echo "branch=lada/i${IGENY}" >> "$GITHUB_OUTPUT"
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.1
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.2
         with: { issue: "${{ inputs.igeny }}", allapot: felderites, megjegyzes: "Spec-kapu rendben, a felderítő ügynök indul.", token: "${{ github.token }}" }
 
   felderito:                                   # csak olvas, a feltárási összefoglalót a láda mappájába írja
     needs: elofeltetelek
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.1
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.2
     permissions: { contents: write }           # a hívott workflow legfeljebb ennyit kaphat
     with:
       agent: felderito
@@ -80,7 +80,7 @@ jobs:
           szoveg=$(awk '/^## +Összefoglaló/{f=1; next} /^## /{if(f) exit} f' "$F" | sed '/^[[:space:]]*$/d' | head -c 600)
           [ -n "$szoveg" ] || szoveg=$(sed '/^[[:space:]]*$/d' "$F" | head -c 600)
           { echo "szoveg<<OSSZ_VEGE"; printf '%s\n' "$szoveg"; echo "OSSZ_VEGE"; } >> "$GITHUB_OUTPUT"
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.1
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.2
         with:
           issue: ${{ inputs.igeny }}
           lepes: spec
@@ -91,7 +91,7 @@ jobs:
           link: ${{ github.server_url }}/${{ github.repository }}/blob/${{ needs.felderito.outputs.head_sha }}/lada/i${{ inputs.igeny }}/felderites.md
           slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
           github_token: ${{ github.token }}
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.1
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.2
         with: { issue: "${{ inputs.igeny }}", allapot: jovahagyasra-var, megjegyzes: "Jóváhagyás kérve Slacken; válaszig a folyamat áll.", token: "${{ github.token }}" }
 
   hiba-eseten:                                 # bármely hiba: a láda emberhez kerül és áll (STOP-ot és vészféket nem írja felül)
@@ -106,7 +106,7 @@ jobs:
           if [ "$VESZFEK" = "true" ] || gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx 'allapot:stop'; then
             echo "lehet=nem" >> "$GITHUB_OUTPUT"; else echo "lehet=igen" >> "$GITHUB_OUTPUT"; fi
       - if: steps.v.outputs.lehet == 'igen'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.1
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.2
         with:
           issue: "${{ inputs.igeny }}"
           allapot: emberhez

@@ -1,18 +1,18 @@
 # ladaderbi-pipeline
 
-A **Ládaderbi – Ügyféltér projekt** saját fejlesztésű AI-ügynök pipeline-jának verziózott motorja (kísérleti MVP, `v0.1`).
+A **Ládaderbi – Ügyféltér projekt** saját fejlesztésű AI-ügynök pipeline-jának verziózott motorja (kísérleti változat, `v0.2`: 1. fázis – felderítés és spec-jóváhagyás; 2. fázis – fejlesztő ügynök, CI-kapu, PR, átnézés, beolvasztás).
 
 A projekt-repók vékony hívó workflow-kkal, verzióhoz (taghez) kötve használják:
-`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.1`.
+`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.2`.
 
 ## Tartalom
 
 | Fájl | Feladat |
 |---|---|
 | `.github/workflows/igeny-beerkezett.yml` | Igény → bemenet, vészfék, STOP → gépi spec-kapu → felderítő ügynök → jóváhagyáskérés Slacken → vége |
-| `.github/workflows/jovahagyas-megerkezett.yml` | Slack-válasz → elfogad: `allapot:spec-elfogadva` · visszadob: `allapot:visszadobva` · megjegyzés: felderítő újra + új jóváhagyáskérés |
+| `.github/workflows/jovahagyas-megerkezett.yml` | Slack-válasz. **spec** → elfogad: `allapot:fejlesztes` → fejlesztő ügynök → `npm test` (kemény kapu) → PR → `atnezes`-kártya → `allapot:jovahagyasra-var` · visszadob: `allapot:visszadobva` · megjegyzés: felderítő újra + új jóváhagyáskérés. **atnezes** → elfogad: squash-merge a fő ágra → `allapot:kesz` → Slack-értesítés · visszadob: `allapot:emberhez` · megjegyzés: fejlesztő újra + teszt + PR-frissítés + új `atnezes`-kártya |
 | `.github/workflows/iranyito.yml` | Ütemezett, AI nélküli Irányító: emlékeztető, határidő (soha nem fogad el) |
-| `.github/workflows/agent-run.yml` | Egy ügynök futtatása **Cursor CLI** headless módban: modell és korlátok a projekt `.pipeline/model-routing.yml`-jéből, szabályfájlok a prompt elé fűzve, időkorlát, futás utáni gépi útvonal- és kimenet-ellenőrzés, mentés a `lada/i<szám>` ágra |
+| `.github/workflows/agent-run.yml` | Egy ügynök futtatása **Cursor CLI** headless módban (a láda-ág előtte a fő ágról frissül; több, szóközzel elválasztott engedélyezett útvonal; `Shell(<parancs>)` eszköz, pl. `npm test`): modell és korlátok a projekt `.pipeline/model-routing.yml`-jéből, szabályfájlok a prompt elé fűzve, időkorlát, futás utáni gépi útvonal- és kimenet-ellenőrzés, mentés a `lada/i<szám>` ágra |
 | `.github/actions/allapot/` | Pontosan egy `allapot:*` label az issue-n (+ audit-komment) |
 | `.github/actions/kerj-jovahagyast/` | Gombos jóváhagyáskérő Slack-üzenet, `var:<lépés>` label, géppel olvasható audit-komment |
 | `scripts/beallit-org.sh` | Az `ladaderbi-ugyfelter-sandbox` cseréje a kísérleti GitHub-szervezet nevére |
@@ -33,7 +33,15 @@ Alapértelmezés: Cursor CLI, a `CURSOR_API_KEY` secrettel. A kísérlet egy saj
 ```bash
 ./scripts/beallit-org.sh <kiserleti-szervezet>
 git add -A && git commit -m "ORG beállítása"
-git tag v0.1 && git push origin main --tags
+git tag v0.2 && git push origin main --tags
 ```
 
-A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f v0.1 && git push -f origin v0.1`), vagy új verziót kell kiadni (`v0.2`), és a projekt-repó hívóiban átírni.
+A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f v0.2 && git push -f origin v0.2`), vagy új verziót kell kiadni (`v0.3`), és a projekt-repó hívóiban átírni.
+
+## Projekt-repó beállítások a 2. fázishoz
+
+- Settings → Actions → General → Workflow permissions: **Allow GitHub Actions to create and approve pull requests** bekapcsolva (a PR-t a pipeline `GITHUB_TOKEN`-nel nyitja).
+- A vékony hívó (`pipeline-jovahagyas.yml`) jogai: `contents: write`, `issues: write`, `pull-requests: write`.
+- Változók: `SLACK_CSATORNA` (C…/U…), `JOVAHAGYO_ALAP`, opcionálisan `JOVAHAGYO_SPEC`, `JOVAHAGYO_ATNEZES`, `DEMO_URL` (az élő demó címe a beolvasztási értesítésben).
+- `.pipeline/agents/fejleszto.md` és a `fejleszto` szerep a `.pipeline/model-routing.yml`-ben.
+- A `GITHUB_TOKEN`-nel nyitott PR nem indítja a `ci.yml`-t, ezért a pipeline a PR előtt maga futtatja a `npm ci && npm test` kaput.
