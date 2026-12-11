@@ -1,0 +1,149 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/jovahagyas-megerkezett.yml – újrahasznosítható workflow.
+# Ládaderbi – Ügyféltér projekt pipeline, MVP (1. fázis).
+# A Slack-bot küldi a repository_dispatch-et (event_type: jovahagyas_megerkezett); a projekt-repó vékony hívója
+# (pipeline-jovahagyas.yml) ezt indítja. A dupla kattintást a bot szűri (a var:<lépés> labelt csak az első törli).
+#   elfogad    → allapot:spec-elfogadva (a 2. fázisban innen indul a tesztelő ügynök)
+#   visszadob  → allapot:visszadobva, a folyamat áll
+#   megjegyzes → a felderítő újra fut a megjegyzéssel (ADAT), majd új jóváhagyáskérés
+# Alapértelmezés: NEM folytatjuk; csak érvényes, a jóváhagyott változatra szóló válaszra lépünk tovább.
+name: jovahagyas-megerkezett
+on:
+  workflow_call:
+    inputs:
+      igeny:        { type: string, required: true }
+      lepes:        { type: string, required: true }   # MVP: spec; később atnezes | atvetel | kiadas
+      eredmeny:     { type: string, required: true }   # elfogad | visszadob | megjegyzes
+      artifact_sha: { type: string, required: true }
+      megjegyzes:   { type: string, required: false, default: "" }
+    secrets:
+      SLACK_BOT_TOKEN: { required: true }
+      CURSOR_API_KEY:  { required: true }
+
+permissions:
+  contents: read
+
+env:
+  IGENY: ${{ inputs.igeny }}
+  LEPES: ${{ inputs.lepes }}
+  EREDMENY: ${{ inputs.eredmeny }}
+  ARTIFACT: ${{ inputs.artifact_sha }}
+  MEGJ: ${{ inputs.megjegyzes }}           # adat, nem parancs
+  VESZFEK: ${{ vars.PIPELINE_VESZFEK }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  ellenorzes:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, issues: write }
+    outputs:
+      folytat: ${{ steps.e.outputs.folytat }}
+      uj: ${{ steps.e.outputs.uj }}
+      igenyfajl: ${{ steps.e.outputs.igenyfajl }}
+    steps:
+      - name: "Bemenet, vészfék, STOP"
+        run: |
+          set -euo pipefail
+          [[ "$IGENY" =~ ^[0-9]+$ && "$LEPES" =~ ^[a-z0-9-]+$ && "$ARTIFACT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Érvénytelen bemenet"; exit 1; }
+          [[ "$EREDMENY" =~ ^(elfogad|visszadob|megjegyzes)$ ]] || { echo "::error::Érvénytelen eredmény"; exit 1; }
+          [ "$VESZFEK" != "true" ] || { echo "::error::VÉSZFÉK"; exit 1; }
+          if gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx 'allapot:stop'; then
+            echo "::error::STOP alatt álló igény"; exit 1; fi
+      - uses: actions/checkout@v4
+        with: { ref: "lada/i${{ inputs.igeny }}" }
+      - id: e
+        name: "Alapértelmezés: NEM folytatjuk; csak érvényes válaszra igen"
+        run: |
+          set -euo pipefail
+          echo "folytat=nem" >> "$GITHUB_OUTPUT"
+          # az igényfájl útvonala az issue törzséből (a bot írja: Igényfájl: `igenyek/I-01.md`)
+          fajl=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json body --jq '.body' | sed -n 's/^Igényfájl: `\([A-Za-z0-9/._-]*\.md\)`.*/\1/p' | head -1)
+          [[ "$fajl" != *..* ]] || fajl=""
+          echo "igenyfajl=$fajl" >> "$GITHUB_OUTPUT"
+          # a jóváhagyás a változatra szól: ha a láda-ág feje azóta változott, érvénytelen
+          if [ "$(git rev-parse HEAD)" != "$ARTIFACT" ]; then
+            echo "::warning::A jóváhagyás tárgya megváltozott: új jóváhagyás kell"; echo "uj=emberhez" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$LEPES" != "spec" ]; then
+            echo "::warning::Az MVP-ben csak a spec lépés van bekötve"; echo "uj=emberhez" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          case "$EREDMENY" in
+            elfogad)    echo "folytat=igen" >> "$GITHUB_OUTPUT"; echo "uj=${LEPES}-elfogadva" >> "$GITHUB_OUTPUT" ;;
+            visszadob)  echo "uj=visszadobva" >> "$GITHUB_OUTPUT" ;;
+            megjegyzes) echo "folytat=ujra" >> "$GITHUB_OUTPUT"; echo "uj=felderites" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - if: steps.e.outputs.uj != ''
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.1
+        with:
+          issue: "${{ inputs.igeny }}"
+          allapot: "${{ steps.e.outputs.uj }}"
+          megjegyzes: "Slack-válasz: `${{ inputs.lepes }}` → `${{ inputs.eredmeny }}` (változat `${{ inputs.artifact_sha }}`)."
+          token: "${{ github.token }}"
+
+  felderito-ujra:                              # megjegyzés: ugyanaz az ügynök újra, a megjegyzés mint ADAT
+    needs: ellenorzes
+    if: needs.ellenorzes.outputs.folytat == 'ujra'
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.1
+    permissions: { contents: write }
+    with:
+      agent: felderito
+      igeny: ${{ inputs.igeny }}
+      igenyfajl: ${{ needs.ellenorzes.outputs.igenyfajl }}
+      branch: lada/i${{ inputs.igeny }}
+      eszkozok: "Read,Grep,Glob,Write"
+      engedelyezett_utvonal: "lada/i${{ inputs.igeny }}/"
+      kotelezo_kimenet: "lada/i${{ inputs.igeny }}/felderites.md"
+      megjegyzes: ${{ inputs.megjegyzes }}
+    secrets:
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+
+  jovahagyast-ker-ujra:                        # új változat → új jóváhagyáskérés, utána a workflow véget ér
+    needs: [ellenorzes, felderito-ujra]
+    runs-on: ubuntu-latest
+    permissions: { contents: read, issues: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.felderito-ujra.outputs.head_sha }}" }
+      - id: ossz
+        run: |
+          set -euo pipefail
+          F="lada/i${IGENY}/felderites.md"
+          szoveg=$(awk '/^## +Összefoglaló/{f=1; next} /^## /{if(f) exit} f' "$F" | sed '/^[[:space:]]*$/d' | head -c 600)
+          [ -n "$szoveg" ] || szoveg=$(sed '/^[[:space:]]*$/d' "$F" | head -c 600)
+          { echo "szoveg<<OSSZ_VEGE"; printf '%s\n' "$szoveg"; echo "OSSZ_VEGE"; } >> "$GITHUB_OUTPUT"
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.1
+        with:
+          issue: ${{ inputs.igeny }}
+          lepes: spec
+          jovahagyo: ${{ vars.JOVAHAGYO_SPEC || vars.JOVAHAGYO_ALAP }}
+          csatorna: ${{ vars.SLACK_CSATORNA }}
+          artifact_sha: ${{ needs.felderito-ujra.outputs.head_sha }}
+          osszefoglalo: ${{ steps.ossz.outputs.szoveg }}
+          link: ${{ github.server_url }}/${{ github.repository }}/blob/${{ needs.felderito-ujra.outputs.head_sha }}/lada/i${{ inputs.igeny }}/felderites.md
+          slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
+          github_token: ${{ github.token }}
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.1
+        with: { issue: "${{ inputs.igeny }}", allapot: jovahagyasra-var, megjegyzes: "Új változat a megjegyzés alapján; jóváhagyás kérve Slacken.", token: "${{ github.token }}" }
+
+  # 2. fázis (még nincs bekötve; a szabályfájlok és a tesztfuttató után kapcsoljuk be):
+  #   tesztek (agent: tesztelo, utvonal: test/) → teszt-lakat → fejlesztes (agent: fejleszto, utvonal: src/)
+  #   → PR nyitása → PR-kapuk (CI, teszt-lakat, Őr) → bíró → merge queue.
+  #   Az "atnezes", "atvetel", "kiadas" lépés ugyanígy: kerj-jovahagyast → vége → jovahagyas_megerkezett → következő job.
+
+  hiba-eseten:
+    needs: [ellenorzes, felderito-ujra, jovahagyast-ker-ujra]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions: { issues: write }
+    steps:
+      - id: v
+        run: |
+          [[ "$IGENY" =~ ^[0-9]+$ ]] || { echo "lehet=nem" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ "$VESZFEK" = "true" ] || gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx 'allapot:stop'; then
+            echo "lehet=nem" >> "$GITHUB_OUTPUT"; else echo "lehet=igen" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.v.outputs.lehet == 'igen'
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.1
+        with:
+          issue: "${{ inputs.igeny }}"
+          allapot: emberhez
+          megjegyzes: "A pipeline hibával megállt: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          token: "${{ github.token }}"

@@ -1,0 +1,62 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast – jóváhagyás kérése Slacken.
+# Általános mechanizmus: a jóváhagyó egy KONFIGURÁLT Slack-felhasználó (U…) vagy csatorna (C…); szerepkör-logika nincs.
+# A lépés után a hívó workflow véget ér; a választ a Slack-bot repository_dispatch-csel küldi vissza (jovahagyas_megerkezett).
+name: kerj-jovahagyast
+description: Gombos jóváhagyáskérő üzenet Slackre, var:<lepes> label és audit-komment az issue-ra.
+inputs:
+  issue:        { description: "Issue száma", required: true }
+  lepes:        { description: "A jóváhagyandó lépés azonosítója (pl. spec, atvetel, kiadas)", required: true }
+  jovahagyo:    { description: "Slack felhasználó-azonosító (U…) vagy csatorna-azonosító (C…)", required: true }
+  csatorna:     { description: "Hova menjen az üzenet (C…); ha a jóváhagyó felhasználó, ide is mehet DM-azonosító", required: true }
+  artifact_sha: { description: "A jóváhagyás tárgyának változata (commit)", required: true }
+  osszefoglalo: { description: "Rövid összefoglaló (ügyféladat nélkül!)", required: false, default: "" }
+  link:         { description: "Link a jóváhagyandó anyagra", required: false, default: "" }
+  slack_token:  { description: "Slack bot token (chat:write)", required: true }
+  github_token: { description: "GitHub token (issues: write)", required: true }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        SLACK_TOKEN: ${{ inputs.slack_token }}
+        ISSUE: ${{ inputs.issue }}
+        LEPES: ${{ inputs.lepes }}
+        JOVAHAGYO: ${{ inputs.jovahagyo }}
+        CSATORNA: ${{ inputs.csatorna }}
+        SHA: ${{ inputs.artifact_sha }}
+        OSSZ: ${{ inputs.osszefoglalo }}
+        LINK: ${{ inputs.link }}
+        REPO: ${{ github.repository }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        [[ "$ISSUE" =~ ^[0-9]+$ && "$LEPES" =~ ^[a-z0-9-]+$ && "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "érvénytelen bemenet"; exit 1; }
+        [[ "$JOVAHAGYO" =~ ^[UCW][A-Z0-9]+$ && "$CSATORNA" =~ ^[CDGU][A-Z0-9]+$ ]] || { echo "érvénytelen Slack-azonosító"; exit 1; }
+        ertek=$(jq -cn --arg i "$ISSUE" --arg l "$LEPES" --arg s "$SHA" --arg j "$JOVAHAGYO" '{i:$i,l:$l,s:$s,j:$j}')
+        jq -n --arg ch "$CSATORNA" --arg issue "$ISSUE" --arg lepes "$LEPES" --arg jo "$JOVAHAGYO" \
+              --arg sha "${SHA:0:7}" --arg ossz "$OSSZ" --arg link "${LINK:-$RUN_URL}" --arg repo "$REPO" --arg v "$ertek" '
+          ($jo | if startswith("C") then "<#\(.)> bármely tagja" else "<@\(.)>" end) as $kitol |
+          { channel: $ch,
+            text: "Jóváhagyás kell: \($lepes) – #\($issue)",
+            blocks: [
+              { type:"header", text:{ type:"plain_text", text:"Jóváhagyás kell: \($lepes)" } },
+              { type:"section", text:{ type:"mrkdwn",
+                text:"*<https://github.com/\($repo)/issues/\($issue)|#\($issue)>*\n*Jóváhagyó:* \($kitol)\n*Változat:* `\($sha)` (a jóváhagyás erre szól)\n\($ossz)" },
+                accessory:{ type:"button", text:{ type:"plain_text", text:"Megnyitás" }, url:$link, action_id:"link" } },
+              { type:"actions", block_id:"jovahagyas", elements:[
+                { type:"button", style:"primary", text:{ type:"plain_text", text:"Elfogad" }, action_id:"jovahagyas:elfogad", value:$v,
+                  confirm:{ title:{type:"plain_text",text:"Biztosan elfogadod?"}, text:{type:"mrkdwn",text:"Az elfogadás a `\($sha)` változatra szól."},
+                            confirm:{type:"plain_text",text:"Elfogadom"}, deny:{type:"plain_text",text:"Mégse"} } },
+                { type:"button", style:"danger", text:{ type:"plain_text", text:"Visszadob" }, action_id:"jovahagyas:visszadob", value:$v },
+                { type:"button", text:{ type:"plain_text", text:"Megjegyzés" }, action_id:"jovahagyas:megjegyzes", value:$v } ] },
+              { type:"context", elements:[ { type:"mrkdwn", text:"Hallgatás vagy bizonytalanság nem elfogadás: válasz nélkül a folyamat áll. STOP: `/stop \($issue) indok`" } ] }
+            ] }' > "$RUNNER_TEMP/uzenet.json"
+        valasz=$(curl -fsS https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" \
+                 -H "Content-Type: application/json; charset=utf-8" --data @"$RUNNER_TEMP/uzenet.json")
+        [ "$(echo "$valasz" | jq -r .ok)" = "true" ] || { echo "Slack hiba: $(echo "$valasz" | jq -r .error)"; exit 1; }
+        ch=$(echo "$valasz" | jq -r .channel); ts=$(echo "$valasz" | jq -r .ts)
+        gh issue edit "$ISSUE" --repo "$REPO" --add-label "var:${LEPES}"
+        # Audit + korreláció: géppel olvasható jelölő a kommentben (a bot és az Irányító ebből dolgozik)
+        gh issue comment "$ISSUE" --repo "$REPO" --body "**Jóváhagyás kérve:** \`${LEPES}\`, változat \`${SHA}\`, jóváhagyó \`${JOVAHAGYO}\`.
+        <!-- jovahagyas $(jq -cn --arg l "$LEPES" --arg s "$SHA" --arg j "$JOVAHAGYO" --arg c "$ch" --arg t "$ts" '{lepes:$l,sha:$s,jovahagyo:$j,channel:$c,ts:$t}') -->"

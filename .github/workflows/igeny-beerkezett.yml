@@ -1,0 +1,114 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/igeny-beerkezett.yml – újrahasznosítható workflow.
+# Ládaderbi – Ügyféltér projekt pipeline, MVP (1. fázis):
+#   bemenet + vészfék + STOP → gépi spec-kapu → felderítő ügynök (Cursor CLI) → jóváhagyáskérés Slacken → VÉGE.
+# A workflow a jóváhagyásra NEM vár: a választ a Slack-bot repository_dispatch-csel küldi (jovahagyas_megerkezett).
+# A 2. fázisban ide jön a tervező és az Őr terv-kapuja a felderítő és a jóváhagyáskérés közé.
+# A projekt-repóban egy vékony hívó indítja (pipeline-igeny.yml). A client_payload megbízhatatlan bemenet:
+# soha nem kerül közvetlenül `run:` sorba, csak validált env-en át.
+name: igeny-beerkezett
+on:
+  workflow_call:
+    inputs:
+      igeny:     { type: string, required: true }   # issue száma
+      igenyfajl: { type: string, required: true }   # pl. igenyek/I-01.md a projekt-repóban
+    secrets:
+      SLACK_BOT_TOKEN: { required: true }
+      CURSOR_API_KEY:  { required: true }           # futtató: Cursor CLI (lásd agent-run.yml)
+
+permissions:
+  contents: read
+
+env:
+  IGENY: ${{ inputs.igeny }}
+  FAJL: ${{ inputs.igenyfajl }}
+  VESZFEK: ${{ vars.PIPELINE_VESZFEK }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  elofeltetelek:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, issues: write }
+    outputs:
+      branch: ${{ steps.b.outputs.branch }}
+    steps:
+      - name: "Bemenet, vészfék, STOP"
+        run: |
+          set -euo pipefail
+          [[ "$IGENY" =~ ^[0-9]+$ ]]                  || { echo "::error::Érvénytelen issue"; exit 1; }
+          [[ "$FAJL"  =~ ^[A-Za-z0-9/._-]+\.md$ ]]    || { echo "::error::Érvénytelen fájlnév"; exit 1; }
+          [[ "$FAJL" != *..* ]]                       || { echo "::error::Érvénytelen fájlnév"; exit 1; }
+          [ "$VESZFEK" != "true" ]                    || { echo "::error::VÉSZFÉK: minden áll"; exit 1; }
+          if gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx 'allapot:stop'; then
+            echo "::error::STOP alatt álló igény"; exit 1; fi
+      - uses: actions/checkout@v4
+      - name: "Spec-kapu (gépi, AI nélkül): a kötelező szakaszok megvannak-e"
+        run: |
+          test -f "$FAJL" || { echo "::error::Nincs ilyen igényfájl: $FAJL"; exit 1; }
+          bash ./.pipeline/spec-kapu.sh "$FAJL"
+      - id: b
+        run: echo "branch=lada/i${IGENY}" >> "$GITHUB_OUTPUT"
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.1
+        with: { issue: "${{ inputs.igeny }}", allapot: felderites, megjegyzes: "Spec-kapu rendben, a felderítő ügynök indul.", token: "${{ github.token }}" }
+
+  felderito:                                   # csak olvas, a feltárási összefoglalót a láda mappájába írja
+    needs: elofeltetelek
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.1
+    permissions: { contents: write }           # a hívott workflow legfeljebb ennyit kaphat
+    with:
+      agent: felderito
+      igeny: ${{ inputs.igeny }}
+      igenyfajl: ${{ inputs.igenyfajl }}
+      branch: ${{ needs.elofeltetelek.outputs.branch }}
+      eszkozok: "Read,Grep,Glob,Write"
+      engedelyezett_utvonal: "lada/i${{ inputs.igeny }}/"
+      kotelezo_kimenet: "lada/i${{ inputs.igeny }}/felderites.md"
+    secrets:
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+
+  jovahagyast-ker:                             # itt a workflow véget ér: nincs várakozó job
+    needs: [elofeltetelek, felderito]
+    runs-on: ubuntu-latest
+    permissions: { contents: read, issues: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.felderito.outputs.head_sha }}" }
+      - id: ossz
+        name: Összefoglaló a felderítés eredményéből (ügyféladat nélkül)
+        run: |
+          set -euo pipefail
+          F="lada/i${IGENY}/felderites.md"
+          szoveg=$(awk '/^## +Összefoglaló/{f=1; next} /^## /{if(f) exit} f' "$F" | sed '/^[[:space:]]*$/d' | head -c 600)
+          [ -n "$szoveg" ] || szoveg=$(sed '/^[[:space:]]*$/d' "$F" | head -c 600)
+          { echo "szoveg<<OSSZ_VEGE"; printf '%s\n' "$szoveg"; echo "OSSZ_VEGE"; } >> "$GITHUB_OUTPUT"
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.1
+        with:
+          issue: ${{ inputs.igeny }}
+          lepes: spec
+          jovahagyo: ${{ vars.JOVAHAGYO_SPEC || vars.JOVAHAGYO_ALAP }}    # konfigurált Slack U… vagy C… azonosító
+          csatorna: ${{ vars.SLACK_CSATORNA }}
+          artifact_sha: ${{ needs.felderito.outputs.head_sha }}
+          osszefoglalo: ${{ steps.ossz.outputs.szoveg }}
+          link: ${{ github.server_url }}/${{ github.repository }}/blob/${{ needs.felderito.outputs.head_sha }}/lada/i${{ inputs.igeny }}/felderites.md
+          slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
+          github_token: ${{ github.token }}
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.1
+        with: { issue: "${{ inputs.igeny }}", allapot: jovahagyasra-var, megjegyzes: "Jóváhagyás kérve Slacken; válaszig a folyamat áll.", token: "${{ github.token }}" }
+
+  hiba-eseten:                                 # bármely hiba: a láda emberhez kerül és áll (STOP-ot és vészféket nem írja felül)
+    needs: [elofeltetelek, felderito, jovahagyast-ker]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions: { issues: write }
+    steps:
+      - id: v
+        run: |
+          [[ "$IGENY" =~ ^[0-9]+$ ]] || { echo "lehet=nem" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ "$VESZFEK" = "true" ] || gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx 'allapot:stop'; then
+            echo "lehet=nem" >> "$GITHUB_OUTPUT"; else echo "lehet=igen" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.v.outputs.lehet == 'igen'
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.1
+        with:
+          issue: "${{ inputs.igeny }}"
+          allapot: emberhez
+          megjegyzes: "A pipeline hibával megállt: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          token: "${{ github.token }}"

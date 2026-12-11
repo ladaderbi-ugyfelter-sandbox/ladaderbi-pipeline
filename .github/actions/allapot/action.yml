@@ -1,0 +1,19 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot – az igény állapotának átírása (allapot:* label).
+name: allapot
+description: Pontosan egy allapot:* labelt hagy az issue-n, és opcionálisan kommentet ír.
+inputs:
+  issue:       { description: "Issue száma", required: true }
+  allapot:     { description: "Új állapot (kisbetű, kötőjel)", required: true }
+  megjegyzes:  { description: "Komment az issue-ra", required: false, default: "" }
+  token:       { description: "GitHub token (issues: write)", required: true }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}      # checkout nélkül is a hívó repóján dolgozik
+        ISSUE: ${{ inputs.issue }}
+        ALLAPOT: ${{ inputs.allapot }}
+        MEGJ: ${{ inputs.megjegyzes }}
+      run: '"${{ github.action_path }}/allapot.sh" "$ISSUE" "$ALLAPOT" "$MEGJ"'
