@@ -38,9 +38,9 @@ runs:
         # Issue-törzs: a bot metaadat-blokkja kivágva; a blokk soraiból csak a fehérlista érvényes, minden más találat
         gh issue view "$ISSUE" --repo "$REPO" --json body --jq '.body' > "$T/torzs-nyers.md" || extra="torzs-nem-olvashato"
         awk '/^<!-- ladaderbi-meta -->$/{b=1; next} /^<!-- \/ladaderbi-meta -->$/{b=0; next} !b' "$T/torzs-nyers.md" \
-          | grep -v -E '^(Igényfájl: `[A-Za-z0-9/._-]+\.md`|Beadta \(Slack\): `[UW][A-Z0-9]+`)$' > "$T/szoveg/issue-torzs.md" || true
+          | grep -v -E '^(Igényfájl: `[A-Za-z0-9/._-]+\.md`|Beadta \((Slack|pult|Claude)\): `[UW][A-Z0-9]+`)$' > "$T/szoveg/issue-torzs.md" || true
         awk '/^<!-- ladaderbi-meta -->$/{b=1; next} /^<!-- \/ladaderbi-meta -->$/{b=0; next} b' "$T/torzs-nyers.md" \
-          | sed 's/[[:space:]]*#.*$//' | sed '/^$/d' | grep -v -E '^(tipus: (uj-funkcio|hiba)|kiadas: (napi|azonnali)|forras: (slack|tesztnaplo|jira|github)|forras_ref: [A-Za-z0-9#/._:-]{1,80})$' \
+          | sed 's/[[:space:]]*#.*$//' | sed '/^$/d' | grep -v -E '^(tipus: (uj-funkcio|hiba)|kiadas: (napi|azonnali)|forras: (slack|pult|claude|tesztnaplo|jira|github)|forras_ref: [A-Za-z0-9#/._:-]{1,80})$' \
           > "$T/meta-idegen.txt" || true
         [ -s "$T/meta-idegen.txt" ] && extra="${extra:+$extra,}meta-idegen-sor"
         # Szerkesztett issue-törzs: a gyorsítósáv kizárva

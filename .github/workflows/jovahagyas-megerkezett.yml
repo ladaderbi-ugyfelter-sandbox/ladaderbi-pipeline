@@ -81,7 +81,7 @@ jobs:
           # a döntés a változatra szól: ha a láda-ág feje azóta változott, érvénytelen
           if [ "$LEPES" = "atvetel" ]; then
             # v0.4: a döntés a main-be olvasztott változatra szól; legyen a main őse, és legyen hozzá atvetel-kérés jelölő
-            kert=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json comments --jq '[.comments[].body | capture("<!-- jovahagyas (?<j>\\{.*\\}) -->").j | fromjson? | select(.lepes == "atvetel") | .sha] | last // ""')
+            kert=$(gh api "repos/$GITHUB_REPOSITORY/issues/$IGENY/comments?per_page=100" --paginate --jq '.[] | select(.user.type == "Bot") | {body}' | jq -rs '{comments: .} | [.comments[].body | capture("<!-- jovahagyas (?<j>\\{.*\\}) -->").j | fromjson? | select(.lepes == "atvetel") | .sha] | last // ""')
             if ! git merge-base --is-ancestor "$ARTIFACT" origin/main 2>/dev/null || [ "$kert" != "$ARTIFACT" ]; then
               echo "::warning::Az átvétel tárgya nem a main-be olvasztott, legutóbb kért változat"; echo "uj=emberhez" >> "$GITHUB_OUTPUT"; exit 0
             fi
@@ -325,7 +325,10 @@ jobs:
       - name: "Védett terület: a döntő a JOVAHAGYO_VEDETT tagja-e (az audit-kommentből)"
         run: |
           set -euo pipefail
-          adat=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels,comments)
+          # v0.5: az audit-kommentet (**Jóváhagyás:** …) csak Bot szerzőtől fogadjuk el (Slack-bot / pult GitHub App, github-actions[bot])
+          cimkek_json=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels)
+          bot_komm=$(gh api "repos/$GITHUB_REPOSITORY/issues/$IGENY/comments?per_page=100" --paginate --jq '.[] | select(.user.type == "Bot") | {body}')
+          adat=$(printf '%s\n%s\n' "$cimkek_json" "$bot_komm" | jq -s '.[0] + {comments: .[1:]}')
           jq -e '[.labels[].name] | index("kockazat:vedett")' <<< "$adat" >/dev/null || exit 0
           [ -n "$JOVAHAGYO_VEDETT" ] || { echo "::notice::Nincs JOVAHAGYO_VEDETT: a kártya jóváhagyója (JOVAHAGYO_ALAP) döntött"; exit 0; }
           ki=$(jq -r --arg s "$ARTIFACT" '[.comments[].body | select(test("^\\*\\*Jóváhagyás:\\*\\* `atnezes` → \\*\\*elfogad\\*\\*")) | select(contains($s)) | capture("Slack-felhasználó `(?<u>[UW][A-Z0-9]+)`").u] | last // ""' <<< "$adat")
@@ -380,7 +383,10 @@ jobs:
         name: "Átvételi döntés rögzítése (jelölő), kiadási mód, blokkolás"
         run: |
           set -euo pipefail
-          adat=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels,comments)
+          # v0.5: az audit-kommentet (**Jóváhagyás:** …) csak Bot szerzőtől fogadjuk el (Slack-bot / pult GitHub App, github-actions[bot])
+          cimkek_json=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json labels)
+          bot_komm=$(gh api "repos/$GITHUB_REPOSITORY/issues/$IGENY/comments?per_page=100" --paginate --jq '.[] | select(.user.type == "Bot") | {body}')
+          adat=$(printf '%s\n%s\n' "$cimkek_json" "$bot_komm" | jq -s '.[0] + {comments: .[1:]}')
           ki=$(jq -r --arg s "$ARTIFACT" --arg e "$EREDMENY" '[.comments[].body | select(test("^\\*\\*Jóváhagyás:\\*\\* `atvetel` → \\*\\*" + $e + "\\*\\*")) | select(contains($s)) | capture("Slack-felhasználó `(?<u>[UW][A-Z0-9]+)`").u] | last // ""' <<< "$adat")
           azonnali=nem
           jq -e '[.labels[].name] | index("kiadas:azonnali")' <<< "$adat" >/dev/null && azonnali=igen
@@ -423,7 +429,7 @@ jobs:
         run: |
           set -uo pipefail
           slack() { curl -sS --max-time 20 "https://slack.com/api/$1" -H "Authorization: Bearer $SLACK_TOKEN" -H "Content-Type: application/json; charset=utf-8" --data @-; }
-          jel=$(gh issue view "$IGENY" --repo "$GITHUB_REPOSITORY" --json comments --jq '[.comments[].body | capture("<!-- slack-kartya (?<j>\\{[^}]*\\}) -->").j] | last // ""')
+          jel=$(gh api "repos/$GITHUB_REPOSITORY/issues/$IGENY/comments?per_page=100" --paginate --jq '.[] | select(.user.type == "Bot") | {body}' | jq -rs '{comments: .} | [.comments[].body | capture("<!-- slack-kartya (?<j>\\{[^}]*\\}) -->").j] | last // ""')
           if [ -n "$jel" ]; then
             jq -n --argjson j "$jel" --arg x "$UZENET" '{channel:$j.channel, thread_ts:$j.ts, text:$x}' | slack chat.postMessage >/dev/null || true
           fi

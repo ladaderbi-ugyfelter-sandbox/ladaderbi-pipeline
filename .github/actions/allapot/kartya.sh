@@ -7,7 +7,10 @@ issue="$1"; uj="$2"
 [ -n "${SLACK_TOKEN:-}" ] && [[ "${CSATORNA:-}" =~ ^[CDGU][A-Z0-9]+$ ]] || exit 0
 [ "${VESZFEK:-}" != "true" ] || exit 0
 slack() { curl -sS --max-time 20 "https://slack.com/api/$1" -H "Authorization: Bearer $SLACK_TOKEN" -H "Content-Type: application/json; charset=utf-8" --data @-; }
-adat=$(gh issue view "$issue" --json title,labels,url,comments) || exit 1
+# v0.5: jelölőt (slack-kartya, jovahagyas) csak Bot szerzőjű kommentből olvasunk
+alap=$(gh issue view "$issue" --json title,labels,url) || exit 1
+komm=$(gh api "repos/$GH_REPO/issues/$issue/comments?per_page=100" --paginate --jq '.[] | select(.user.type == "Bot") | {body}') || exit 1
+adat=$(printf '%s\n%s\n' "$alap" "$komm" | jq -s '.[0] + {comments: .[1:]}') || exit 1
 cim=$(jq -r '.title' <<< "$adat" | tr -d '\r\n' | head -c 120)
 url=$(jq -r '.url' <<< "$adat")
 cimkek=$(jq -r '[.labels[].name] | join(" ")' <<< "$adat")

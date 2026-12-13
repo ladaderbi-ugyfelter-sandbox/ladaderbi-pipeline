@@ -93,7 +93,9 @@ jobs:
           # 2) nyitott pipeline-jegyek és jelölőik
           : > "$RUNNER_TEMP/jegyek.jsonl"
           for n in $(gh issue list --repo "$R" --state open --limit 200 --json number,labels --jq '.[] | select([.labels[].name | select(startswith("allapot:"))] | length > 0) | .number'); do
-            gh api "repos/$R/issues/$n/comments" --paginate --jq '.[].body' > "$RUNNER_TEMP/k.txt" || true
+            # v0.5: jelölőt (<!-- feloldva/atvetel/beolvasztva/... -->) csak Bot szerzőtől fogadunk el (github-actions[bot] vagy a
+            # telepített GitHub App, pl. ladaderbi-sandbox-bot[bot]); publikus repón egy emberi (User) komment nem hamisíthat jelölőt
+            gh api "repos/$R/issues/$n/comments?per_page=100" --paginate --jq '.[] | select(.user.type == "Bot") | .body' > "$RUNNER_TEMP/k.txt" || true
             cimkek=$(gh issue view "$n" --repo "$R" --json labels --jq '[.labels[].name]')
             python3 - "$n" "$cimkek" "$RUNNER_TEMP/k.txt" >> "$RUNNER_TEMP/jegyek.jsonl" <<'PY'
           import json, re, sys

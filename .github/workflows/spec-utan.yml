@@ -60,7 +60,7 @@ jobs:
           set -uo pipefail
           K="lada/i${IGENY}/kerdes.json"; kerdes=nincs
           max=$(yq -r '.kerdes.max_kerdes_kor // 2' .pipeline/model-routing.yml 2>/dev/null || echo 2)
-          volt=$(gh api "repos/$GITHUB_REPOSITORY/issues/$IGENY/comments?per_page=100" --jq '[.[].body | select(test("<!-- jovahagyas \\{\"lepes\":\"kerdes\""))] | length' 2>/dev/null || echo 0)
+          volt=$(gh api "repos/$GITHUB_REPOSITORY/issues/$IGENY/comments?per_page=100" --jq '[.[] | select(.user.type == "Bot") | .body | select(test("<!-- jovahagyas \\{\"lepes\":\"kerdes\""))] | length' 2>/dev/null || echo 0)
           if [ -f "$K" ]; then
             if [ "$volt" -ge "$max" ]; then echo "::notice::Elfogyott a kérdéskeret ($volt/$max): spec-kártya következik"
             elif jq -e '(.verzio == 1) and (.kerdes | type == "string" and length > 0 and length <= 300)

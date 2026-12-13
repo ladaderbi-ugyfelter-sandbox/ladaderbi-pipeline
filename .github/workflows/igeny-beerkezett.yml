@@ -12,7 +12,7 @@ on:
       igenyfajl:  { type: string, required: true }   # pl. igenyek/I-01.md a projekt-repóban
       tipus:      { type: string, required: false, default: "uj-funkcio" }   # uj-funkcio | hiba
       kiadas:     { type: string, required: false, default: "napi" }         # napi | azonnali (v0.4-től hat)
-      forras:     { type: string, required: false, default: "slack" }        # slack | tesztnaplo | jira | github
+      forras:     { type: string, required: false, default: "slack" }        # slack | pult | claude | tesztnaplo | jira | github (v0.5: + pult, claude)
       forras_ref: { type: string, required: false, default: "" }
     secrets:
       SLACK_BOT_TOKEN: { required: true }
@@ -56,13 +56,13 @@ jobs:
           blokk=$(jq -r '.body' <<< "$adat" | awk '/^<!-- ladaderbi-meta -->$/{b=1; next} /^<!-- \/ladaderbi-meta -->$/{b=0} b' | sed 's/[[:space:]]*#.*$//')
           mt=$(sed -n 's/^tipus: \(uj-funkcio\|hiba\)$/\1/p' <<< "$blokk" | head -1)
           mk=$(sed -n 's/^kiadas: \(napi\|azonnali\)$/\1/p' <<< "$blokk" | head -1)
-          mf=$(sed -n 's/^forras: \(slack\|tesztnaplo\|jira\|github\)$/\1/p' <<< "$blokk" | head -1)
+          mf=$(sed -n 's/^forras: \(slack\|pult\|claude\|tesztnaplo\|jira\|github\)$/\1/p' <<< "$blokk" | head -1)
           cimkek=$(jq -r '[.labels[].name] | join(" ")' <<< "$adat")
           tipus=uj-funkcio
           { [[ " $cimkek " == *" tipus:hiba "* ]] || [ "$mt" = "hiba" ] || [ "$IN_TIPUS" = "hiba" ]; } && tipus=hiba
           kiadas=napi
           { [[ " $cimkek " == *" kiadas:azonnali "* ]] || [ "$mk" = "azonnali" ] || [ "$IN_KIADAS" = "azonnali" ]; } && kiadas=azonnali
-          forras="${mf:-$IN_FORRAS}"; [[ "$forras" =~ ^(slack|tesztnaplo|jira|github)$ ]] || forras=slack
+          forras="${mf:-$IN_FORRAS}"; [[ "$forras" =~ ^(slack|pult|claude|tesztnaplo|jira|github)$ ]] || forras=slack
           args=(--add-label "tipus:$tipus" --add-label "forras:$forras")
           [ "$tipus" = "hiba" ] && args+=(--remove-label "tipus:uj-funkcio") || args+=(--remove-label "tipus:hiba")
           [ "$kiadas" = "azonnali" ] && args+=(--add-label "kiadas:azonnali")

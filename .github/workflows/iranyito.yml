@@ -30,8 +30,9 @@ jobs:
             gh issue list --repo "$GITHUB_REPOSITORY" --label 'allapot:kerdesre-var' --state open --json number,updatedAt --jq '.[] | "\(.number) \(.updatedAt)"'; } | while read -r n upd; do
             perc=$(( ( $(date +%s) - $(date -d "$upd" +%s) ) / 60 )); kor=$(( perc / 60 ))
             # a jóváhagyási kérés jelölője az issue-kommentben (lásd actions/kerj-jovahagyast)
-            jelolo=$(gh issue view "$n" --repo "$GITHUB_REPOSITORY" --json comments \
-              --jq '[.comments[].body | capture("<!-- jovahagyas (?<j>\\{.*\\}) -->").j] | last')
+            # v0.5: csak Bot szerzőjű jelölő számít
+            jelolo=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n/comments?per_page=100" --paginate --jq '.[] | select(.user.type == "Bot") | {body}' \
+              | jq -rs '[.[].body | capture("<!-- jovahagyas (?<j>\\{.*\\}) -->").j] | last')
             [ -n "$jelolo" ] && [ "$jelolo" != "null" ] || continue
             # v0.3: minden kiküldött kártya-példány (DM-ek) – régi jelölőnél az egyetlen channel/ts pár
             parok=$(echo "$jelolo" | jq -r 'if (.uzenetek // []) | length > 0 then .uzenetek[] | "\(.channel) \(.ts)" else "\(.channel) \(.ts)" end')
