@@ -65,7 +65,7 @@ jobs:
           echo "### Visszaállítás: \`${regi:0:7}\` → \`${cel:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
       - if: steps.m.outputs.azonos != 'igen'
         id: s
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/smoke@v0.4
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/smoke@v0.5.1
         with:
           url: ${{ inputs.eles_url }}
           kornyezet: eles

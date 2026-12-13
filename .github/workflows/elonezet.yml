@@ -74,7 +74,7 @@ jobs:
           echo "### Előnézet: \`${SHA:0:7}\` · igény: ${n:-–} (pipeline: $pipeline)" >> "$GITHUB_STEP_SUMMARY"
       - if: steps.b.outputs.fut == 'igen'
         id: s
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/smoke@v0.4
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/smoke@v0.5.1
         with:
           url: ${{ inputs.elonezet_url }}
           kornyezet: elonezet
@@ -101,7 +101,7 @@ jobs:
           $JELENTES
           <!-- elonezet $(jq -cn --arg s "$SHA" '{sha:$s,smoke:"zold"}') -->"
       - if: steps.b.outputs.fut == 'igen' && steps.s.outputs.ok == 'igen' && steps.i.outputs.pipeline == 'igen'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.4
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/kerj-jovahagyast@v0.5.1
         with:
           issue: ${{ steps.i.outputs.igeny }}
           lepes: atvetel
@@ -114,7 +114,7 @@ jobs:
           slack_token: ${{ secrets.SLACK_BOT_TOKEN }}
           github_token: ${{ github.token }}
       - if: steps.b.outputs.fut == 'igen' && steps.s.outputs.ok == 'igen' && steps.i.outputs.pipeline == 'igen'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.4
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.5.1
         with:
           issue: ${{ steps.i.outputs.igeny }}
           allapot: atvetelre-var
@@ -127,7 +127,7 @@ jobs:
       - if: steps.b.outputs.fut == 'igen' && steps.s.outputs.ok != 'igen' && steps.i.outputs.pipeline == 'igen'
         run: gh issue edit "${{ steps.i.outputs.igeny }}" --repo "$GITHUB_REPOSITORY" --add-label "kiadas:blokkolt"
       - if: steps.b.outputs.fut == 'igen' && steps.s.outputs.ok != 'igen' && steps.i.outputs.pipeline == 'igen'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.4
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.5.1
         with:
           issue: ${{ steps.i.outputs.igeny }}
           allapot: emberhez

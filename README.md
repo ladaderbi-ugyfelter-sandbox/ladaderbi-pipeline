@@ -3,7 +3,7 @@
 A **Ládaderbi – Ügyféltér projekt** saját fejlesztésű AI-ügynök pipeline-jának verziózott motorja (kísérleti változat, `v0.5`: a webes pult és a Claude-csatlakozó mint natív bemeneti forrás, csak Bot szerzőjű jelölők; `v0.4` „Kiadási lánc”: előnézet + smoke teszt, átvétel (visszateszt), napi 07:30-as és azonnali éles kiadás, visszaállítás; a `v0.3` „Kapuk és belépés” elemei: felderítés és spec-jóváhagyás; fejlesztő ügynök, CI-kapu, független átnéző (`atnezo`), védett területek gépi kapuja, automatikus beolvasztás (`AUTOMERGE_ATNEZO`); kétutas belépés `tipus:uj-funkcio` / `tipus:hiba` gyorsítósávval és prompt-injekciós kapuval; strukturált visszakérdezés; átadó jegyzet; Slack DM-kártyák több jóváhagyónak és élő csatorna-kártya).
 
 A projekt-repók vékony hívó workflow-kkal, verzióhoz (taghez) kötve használják:
-`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.5`.
+`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.5.1`.
 
 ## Tartalom
 
@@ -33,7 +33,7 @@ Alapértelmezés: Cursor CLI, a `CURSOR_API_KEY` secrettel. A kísérlet egy saj
 ```bash
 ./scripts/beallit-org.sh <kiserleti-szervezet>
 git add -A && git commit -m "ORG beállítása"
-git tag v0.5 && git push origin main v0.5
+git tag -a v0.5.1 -m "v0.5.1" && git push origin main v0.5.1
 ```
 
 A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f v0.4 && git push -f origin v0.4`), vagy új verziót kell kiadni (`v0.5`), és a projekt-repó hívóiban átírni.
@@ -86,3 +86,8 @@ A `GITHUB_TOKEN`-nel végzett merge nem indít push-workflow-t, ezért a pipelin
 - **Beküldő sor:** az issue-törzsben a `Beadta (Slack): `, `Beadta (pult): ` és `Beadta (Claude): ` + `U…` azonosító sor egyaránt engedélyezett (nem számít injekció-találatnak).
 - **Csak Bot szerzőjű jelölő számít:** a `<!-- feloldva … -->`, `<!-- kiadas … -->`, `<!-- atvetel … -->`, `<!-- beolvasztva … -->`, `<!-- elonezet … -->`, `<!-- jovahagyas … -->`, `<!-- slack-kartya … -->` jelölőket és a `**Jóváhagyás:** …` audit-kommentet a pipeline kizárólag `user.type == "Bot"` szerzőtől fogadja el (REST `issues/<N>/comments`). Ez egyszerre engedi a workflow-k által írt (`github-actions[bot]`) és a telepített GitHub App által írt (pl. `ladaderbi-sandbox-bot[bot]`: Slack-bot, pult, Claude-csatlakozó) jelölőket, de publikus repón egy emberi (`User`) komment nem tud hamis jelölőt (pl. `feloldva` SHA-t vagy jóváhagyót) becsempészni. Érintett: `kiadas.yml`, `jovahagyas-megerkezett.yml`, `iranyito.yml`, `spec-utan.yml`, `actions/allapot/kartya.sh`.
 - **Következmény a felületekre:** a pult és a Claude-csatlakozó a bot GitHub App tokenjével (nem személyes tokennel) írjon kommentet és küldjön `repository_dispatch`-et, különben a jelölői és audit-kommentjei nem számítanak.
+
+## v0.5.1 elemei („Belső hivatkozások javítása”)
+
+- **Egységes belső verzió:** a pipeline saját workflow-iban maradt 36 belső `@v0.4` hivatkozás (`actions/allapot`, `actions/kerj-jovahagyast`, `actions/atado-jegyzet`, `actions/vedett-kapu`, `actions/injekcio-kapu`, `actions/smoke`, valamint `agent-run.yml`, `spec-utan.yml`, `fejlesztes-kor.yml`) `@v0.5.1`-re mutat. Korábban a `v0.5` workflow-k belül a `v0.4`-es actionöket és workflow-kat futtatták, így például az `injekcio-kapu` régi forrás-fehérlistája elutasíthatta a `forras: pult` / `forras: claude` igényeket.
+- **Projekt-repó hívók:** a vékony hívók `@v0.5.1`-re állnak át.
