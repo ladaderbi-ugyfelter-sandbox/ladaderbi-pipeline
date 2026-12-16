@@ -489,7 +489,7 @@ jobs:
           m=$(szo "$MODEL"); v=$(szo "$VERDIKT")
           szoveg="ügynök \`$(szo "$AGENT")\` · $(szam "$KOR"). kör · $(szo "$SZINT")${m:+ ($m)} · $mp · $eredmeny${v:+ · $v}"
           { echo "rekord=$rekord"; echo "szoveg=$szoveg"; } >> "$GITHUB_OUTPUT"
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres@v0.5.2
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres@v0.5.3
         with:
           issue: ${{ inputs.igeny }}
           token: ${{ github.token }}

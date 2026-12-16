@@ -3,7 +3,7 @@
 A **Ládaderbi – Ügyféltér projekt** saját fejlesztésű AI-ügynök pipeline-jának verziózott motorja (kísérleti változat, `v0.5`: a webes pult és a Claude-csatlakozó mint natív bemeneti forrás, csak Bot szerzőjű jelölők; `v0.4` „Kiadási lánc”: előnézet + smoke teszt, átvétel (visszateszt), napi 07:30-as és azonnali éles kiadás, visszaállítás; a `v0.3` „Kapuk és belépés” elemei: felderítés és spec-jóváhagyás; fejlesztő ügynök, CI-kapu, független átnéző (`atnezo`), védett területek gépi kapuja, automatikus beolvasztás (`AUTOMERGE_ATNEZO`); kétutas belépés `tipus:uj-funkcio` / `tipus:hiba` gyorsítósávval és prompt-injekciós kapuval; strukturált visszakérdezés; átadó jegyzet; Slack DM-kártyák több jóváhagyónak és élő csatorna-kártya).
 
 A projekt-repók vékony hívó workflow-kkal, verzióhoz (taghez) kötve használják:
-`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.5.2`.
+`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.5.3`.
 
 ## Tartalom
 
@@ -33,7 +33,7 @@ Alapértelmezés: Cursor CLI, a `CURSOR_API_KEY` secrettel. A kísérlet egy saj
 ```bash
 ./scripts/beallit-org.sh <kiserleti-szervezet>
 git add -A && git commit -m "ORG beállítása"
-git tag -a v0.5.2 -m "v0.5.2" && git push origin main v0.5.2
+git tag -a v0.5.3 -m "v0.5.3" && git push origin main v0.5.3
 ```
 
 A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f v0.4 && git push -f origin v0.4`), vagy új verziót kell kiadni (`v0.5`), és a projekt-repó hívóiban átírni.
@@ -99,4 +99,10 @@ A `GITHUB_TOKEN`-nel végzett merge nem indít push-workflow-t, ezért a pipelin
 - **Költség:** BECSLÉS a futásidő és a modellszint percdíja alapján, a projekt `.pipeline/meres.yml` fájljából (`koltseg.forras: "becsles"`). Ha a projektben megjelenik a `CURSOR_ADMIN_API_KEY` titok, az Irányító óránként a Cursor admin API-ból (`filtered-usage-events`) kitölti a mért értéket (`koltseg.forras: "mert"`), de csak ha az esemény `conversationId`-ja megegyezik a futás `session_id`-jával (`actions/meres-koltseg`). Kulcs nélkül ez a lépés nem csinál semmit.
 - **Jogok:** az `agent-run.yml` hívóinak plafonjában `issues: write` is van (a `meres` job kéri; az ügynök jobja továbbra is csak `contents: write`).
 - **Lekérdezés és jogosultság:** a mérést a pult (igény részletei, havi összesítő), a Slack `/meres #123` és `/meres honap` parancs, valamint a Claude `igeny_merese` eszköze összesíti – mindhárom csak a projekt repó `MERES_OLVASOK` változójában felsoroltaknak (U… vagy C…); hiányzó vagy üres változónál senkinek. Az issue-kon lévő mérési kommenteket a repó olvasói látják.
-- **Belső hivatkozások:** minden belső action- és workflow-hivatkozás `@v0.5.2`.
+- **Belső hivatkozások:** minden belső action- és workflow-hivatkozás `@v0.5.2` volt ebben a kiadásban.
+
+## v0.5.3 elemei („Tisztítás és pontosítás”)
+
+- **Fordítási melléklet kikerült:** a `.github/actions/meres-koltseg/__pycache__/koltseg.cpython-313.pyc` fájl véletlenül bekerült a v0.5.2 tagbe; a v0.5.3-ban nincs benne. A `.gitignore` kiegészült a `__pycache__/` és a `*.pyc` mintával. A v0.5.2 tag változatlan.
+- **Szövegek a tényleges védelemhez:** a projekt-repó `.pipeline/meres.yml` és `.pipeline/model-routing.yml` fejlécében nem szerepel többé a CODEOWNERS-jóváhagyás (CODEOWNERS fájl nincs). A védelem: az ügynök nem írhatja a `.pipeline/` mappát (az `agent-run.yml` futás utáni útvonal-ellenőrzése és `Write(.pipeline/**)` tiltása), a módosításhoz emberi PR-átnézés kell.
+- **Belső hivatkozások:** minden belső action- és workflow-hivatkozás `@v0.5.3`.

@@ -199,7 +199,7 @@ jobs:
           echo "### Élesítés: \`${REGI:0:7}\` → \`${CEL:0:7}\` ($rel), jegyek: ${IGENYEK:-–}" >> "$GITHUB_STEP_SUMMARY"
       - if: steps.m.outcome == 'success'
         id: s
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/smoke@v0.5.2
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/smoke@v0.5.3
         with:
           url: ${{ inputs.eles_url }}
           kornyezet: eles
@@ -230,7 +230,7 @@ jobs:
           fi
           echo "::error::Az éles smoke teszt piros: visszaállítva"; exit 1
       - if: steps.m.outcome == 'success' && steps.s.outputs.ok == 'igen' && steps.k.outputs.igenyek != ''
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.5.2
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.5.3
         with:
           issue: ${{ steps.k.outputs.igenyek }}
           allapot: eles

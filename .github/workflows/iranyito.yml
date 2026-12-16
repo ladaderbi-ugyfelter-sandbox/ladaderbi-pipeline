@@ -55,7 +55,7 @@ jobs:
       - name: "Mért AI-költség a mérési sorokba (v0.5.2; CURSOR_ADMIN_API_KEY nélkül no-op)"
         if: always() && env.ALL != '1'
         continue-on-error: true
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres-koltseg@v0.5.2
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres-koltseg@v0.5.3
         with:
           token: ${{ github.token }}
           admin_kulcs: ${{ secrets.CURSOR_ADMIN_API_KEY }}

@@ -78,7 +78,7 @@ jobs:
       - name: "Mérés: spec-kapu (v0.5.2)"
         if: always() && steps.sk.outcome != 'skipped'
         continue-on-error: true
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres@v0.5.2
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres@v0.5.3
         with:
           issue: ${{ inputs.igeny }}
           token: ${{ github.token }}
@@ -87,12 +87,12 @@ jobs:
           szoveg: "kapu `spec-kapu` · ${{ steps.sk.outcome == 'success' && 'atment' || 'bukott' }}"
       - id: b
         run: echo "branch=lada/i${IGENY}" >> "$GITHUB_OUTPUT"
-      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.5.2
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.5.3
         with: { issue: "${{ inputs.igeny }}", allapot: felderites, megjegyzes: "Spec-kapu rendben, a felderítő ügynök indul.", token: "${{ github.token }}", slack_token: "${{ secrets.SLACK_BOT_TOKEN }}", csatorna: "${{ vars.SLACK_CSATORNA }}" }
 
   felderito:                                   # csak olvas; a feltárást (és opcionálisan egy kérdést) a láda mappájába írja
     needs: elofeltetelek
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.5.2
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.5.3
     permissions: { contents: write, issues: write }           # a hívott workflow legfeljebb ennyit kaphat
     with:
       agent: felderito
@@ -108,7 +108,7 @@ jobs:
 
   dontes:                                      # kérdés | gyorsítósáv | emberhez | spec jóváhagyás – utána a workflow véget ér
     needs: [elofeltetelek, felderito]
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/spec-utan.yml@v0.5.2
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/spec-utan.yml@v0.5.3
     permissions: { contents: write, issues: write, statuses: write, actions: read }
     with:
       igeny: ${{ inputs.igeny }}
@@ -136,10 +136,10 @@ jobs:
         with: { fetch-depth: 0 }
       - if: steps.v.outputs.lehet == 'igen'
         id: j
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/atado-jegyzet@v0.5.2
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/atado-jegyzet@v0.5.3
         with: { issue: "${{ inputs.igeny }}", ok: "Az igény-beérkezési folyamat hibával megállt.", token: "${{ github.token }}" }
       - if: steps.v.outputs.lehet == 'igen'
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.5.2
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/allapot@v0.5.3
         with:
           issue: "${{ inputs.igeny }}"
           allapot: emberhez
