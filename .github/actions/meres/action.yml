@@ -1,0 +1,23 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres – AI-költség és -minőség mérése (v0.5.2).
+# Egy mérési sor az igény issue-ján: Bot-komment <!-- meres {…} --> jelölővel (a többi jelölőhöz hasonlóan csak Bot szerzőjű számít).
+# A hívó workflow írja (az ügynököt futtató job soha), így az ügynök a saját mérését nem írhatja.
+# Ügynökfutásnál (tipus: ugynok) a költség BECSLÉS a futásidő és a modellszint alapján (.pipeline/meres.yml, a fő ágról);
+# a mért értéket a CURSOR_ADMIN_API_KEY megléte esetén az actions/meres-koltseg tölti ki utólag.
+# A mérés soha nem állítja meg a pipeline-t: hiba esetén csak figyelmeztet.
+name: meres
+description: "Mérési sor (<!-- meres {…} -->) az igény issue-ján: ügynökfutás, kapu, átnéző verdikt vagy emberi döntés."
+inputs:
+  issue:  { description: "Az igény issue-száma", required: true }
+  token:  { description: "GitHub token (issues: write)", required: true }
+  rekord: { description: "A mérési sor mezői egysoros JSON-objektumként; a tipus: ugynok | kapu | atnezes | dontes", required: true }
+  szoveg: { description: "Rövid, ember által olvasható sor a jelölő fölé", required: false, default: "" }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        ISSUE: ${{ inputs.issue }}
+        REKORD: ${{ inputs.rekord }}
+        SZOVEG: ${{ inputs.szoveg }}
+      run: bash "$GITHUB_ACTION_PATH/meres.sh"

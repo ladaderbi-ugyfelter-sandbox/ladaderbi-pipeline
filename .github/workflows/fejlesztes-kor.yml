@@ -33,8 +33,8 @@ env:
 
 jobs:
   fejleszto:
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.5.1
-    permissions: { contents: write }
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.5.2
+    permissions: { contents: write, issues: write }
     with:
       agent: fejleszto
       igeny: ${{ inputs.igeny }}
@@ -83,6 +83,16 @@ jobs:
           teszt=$(grep -E '^# (pass|fail)' "$RUNNER_TEMP/teszt.log" | tr '\n' ' ' | sed 's/# //g; s/ *$//')
           echo "teszt=${teszt:-zöld}" >> "$GITHUB_OUTPUT"
           gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state=success -f context="ladaderbi/ci-kapu" -f description="npm test zöld" >/dev/null 2>&1 || true
+      - name: "Mérés: ci-kapu (v0.5.2)"
+        if: always() && steps.t.outcome != 'skipped'
+        continue-on-error: true
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres@v0.5.2
+        with:
+          issue: ${{ inputs.igeny }}
+          token: ${{ github.token }}
+          rekord: >-
+            {"tipus":"kapu","kapu":"ci-kapu","eredmeny":"${{ steps.t.outcome == 'success' && 'atment' || 'bukott' }}","kor":${{ fromJSON(inputs.kor) }}}
+          szoveg: "kapu `ci-kapu` · ${{ steps.t.outcome == 'success' && 'atment' || 'bukott' }}"
       - id: o
         run: |
           set -euo pipefail
@@ -91,8 +101,18 @@ jobs:
           [ -n "$szoveg" ] || szoveg=$(sed '/^[[:space:]]*$/d' "$F" | head -c 600)
           { echo "szoveg<<OSSZ_VEGE"; printf '%s\n' "$szoveg"; echo "OSSZ_VEGE"; } >> "$GITHUB_OUTPUT"
       - id: v
-        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/vedett-kapu@v0.5.1
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/vedett-kapu@v0.5.2
         with: { issue: "${{ inputs.igeny }}", token: "${{ github.token }}" }
+      - name: "Mérés: vedett-kapu (v0.5.2)"
+        if: always() && steps.v.outcome == 'success'
+        continue-on-error: true
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres@v0.5.2
+        with:
+          issue: ${{ inputs.igeny }}
+          token: ${{ github.token }}
+          rekord: >-
+            {"tipus":"kapu","kapu":"vedett-kapu","eredmeny":"${{ steps.v.outputs.vedett == 'false' && 'atment' || 'bukott' }}","kor":${{ fromJSON(inputs.kor) }}}
+          szoveg: "kapu `vedett-kapu` · ${{ steps.v.outputs.vedett == 'false' && 'atment' || 'bukott' }}"
       - id: d
         name: "Az átnéző bemenete: a változás diffje (a fejlesztői önértékelés nélkül)"
         run: |
@@ -110,8 +130,8 @@ jobs:
 
   atnezo:                                      # független átnéző: olvas, és csak az atnezes.md-t írhatja
     needs: [fejleszto, ci-es-vedett]
-    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.5.1
-    permissions: { contents: write }
+    uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/agent-run.yml@v0.5.2
+    permissions: { contents: write, issues: write }
     with:
       agent: atnezo
       igeny: ${{ inputs.igeny }}
@@ -135,7 +155,7 @@ jobs:
     needs: [fejleszto, ci-es-vedett, atnezo]
     if: always() && needs.ci-es-vedett.result == 'success'
     runs-on: ubuntu-latest
-    permissions: { contents: read, statuses: write }
+    permissions: { contents: read, statuses: write, issues: write }
     outputs:
       head_sha: ${{ steps.e.outputs.head_sha }}
       verdikt: ${{ steps.e.outputs.verdikt }}
@@ -173,3 +193,16 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           case "$v" in ELFOGADVA) st=success;; JAVITANDO) st=failure;; *) st=pending;; esac
           gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$st" -f context="ladaderbi/atnezo" -f description="Átnéző: $v" >/dev/null 2>&1 || true
+          # v0.5.2: mérés – a nyers és a hatásos (zárt irányú) verdikt
+          { echo "meres=$(jq -cn --argjson kor "$KOR" --arg n "${NYERS:-}" --arg v "$v" --arg vd "$VEDETT" --arg j "$javithato" --arg s "$SHA" \
+              '{tipus: "atnezes", kor: $kor, nyers: $n, verdikt: $v, vedett: ($vd != "false"), javithato: ($j == "true"), sha: $s}')"
+            echo "meres_szoveg=átnéző verdikt · $KOR. kör · $v${NYERS:+ (nyers: $NYERS)}"; } >> "$GITHUB_OUTPUT"
+      - name: "Mérés: átnéző verdikt (v0.5.2)"
+        if: steps.e.outcome == 'success'
+        continue-on-error: true
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres@v0.5.2
+        with:
+          issue: ${{ inputs.igeny }}
+          token: ${{ github.token }}
+          rekord: ${{ steps.e.outputs.meres }}
+          szoveg: ${{ steps.e.outputs.meres_szoveg }}

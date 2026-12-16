@@ -3,7 +3,7 @@
 A **Ládaderbi – Ügyféltér projekt** saját fejlesztésű AI-ügynök pipeline-jának verziózott motorja (kísérleti változat, `v0.5`: a webes pult és a Claude-csatlakozó mint natív bemeneti forrás, csak Bot szerzőjű jelölők; `v0.4` „Kiadási lánc”: előnézet + smoke teszt, átvétel (visszateszt), napi 07:30-as és azonnali éles kiadás, visszaállítás; a `v0.3` „Kapuk és belépés” elemei: felderítés és spec-jóváhagyás; fejlesztő ügynök, CI-kapu, független átnéző (`atnezo`), védett területek gépi kapuja, automatikus beolvasztás (`AUTOMERGE_ATNEZO`); kétutas belépés `tipus:uj-funkcio` / `tipus:hiba` gyorsítósávval és prompt-injekciós kapuval; strukturált visszakérdezés; átadó jegyzet; Slack DM-kártyák több jóváhagyónak és élő csatorna-kártya).
 
 A projekt-repók vékony hívó workflow-kkal, verzióhoz (taghez) kötve használják:
-`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.5.1`.
+`uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/workflows/<név>.yml@v0.5.2`.
 
 ## Tartalom
 
@@ -33,7 +33,7 @@ Alapértelmezés: Cursor CLI, a `CURSOR_API_KEY` secrettel. A kísérlet egy saj
 ```bash
 ./scripts/beallit-org.sh <kiserleti-szervezet>
 git add -A && git commit -m "ORG beállítása"
-git tag -a v0.5.1 -m "v0.5.1" && git push origin main v0.5.1
+git tag -a v0.5.2 -m "v0.5.2" && git push origin main v0.5.2
 ```
 
 A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f v0.4 && git push -f origin v0.4`), vagy új verziót kell kiadni (`v0.5`), és a projekt-repó hívóiban átírni.
@@ -91,3 +91,12 @@ A `GITHUB_TOKEN`-nel végzett merge nem indít push-workflow-t, ezért a pipelin
 
 - **Egységes belső verzió:** a pipeline saját workflow-iban maradt 36 belső `@v0.4` hivatkozás (`actions/allapot`, `actions/kerj-jovahagyast`, `actions/atado-jegyzet`, `actions/vedett-kapu`, `actions/injekcio-kapu`, `actions/smoke`, valamint `agent-run.yml`, `spec-utan.yml`, `fejlesztes-kor.yml`) `@v0.5.1`-re mutat. Korábban a `v0.5` workflow-k belül a `v0.4`-es actionöket és workflow-kat futtatták, így például az `injekcio-kapu` régi forrás-fehérlistája elutasíthatta a `forras: pult` / `forras: claude` igényeket.
 - **Projekt-repó hívók:** a vékony hívók `@v0.5.1`-re állnak át.
+
+## v0.5.2 elemei („AI-költség és -minőség mérése”)
+
+- **Mérési sor az igényen:** minden ügynökfutás, kapu, átnéző verdikt és emberi döntés után egy Bot-komment kerül az igény issue-jára `<!-- meres {…} -->` jelölővel (`actions/meres`). Az ügynökfutás sorát az `agent-run.yml` külön `meres` jobja írja, nem az ügynököt futtató job, így az ügynök a saját mérését nem írhatja. A mérés soha nem állítja meg a pipeline-t.
+- **Rekordtípusok:** `ugynok` (szerep, kör, modell, szint, felminősítés, eszkaláció, kör-korlát, kilépési kód, `ido_ms`, kezdés/vége, `session_id`, verdikt, SHA, költség), `kapu` (`spec-kapu`, `ci-kapu`, `vedett-kapu`, `injekcio-kapu`, `elonezet-smoke`: `atment` | `bukott`), `atnezes` (nyers és hatásos verdikt, kör, védett, javítható), `dontes` (lépés, eredmény, döntő Slack-azonosítója, automatikus-e, érvényes-e, várakozás ms-ban). Minden sorban: `v`, `igeny`, `ido`, `futas`.
+- **Költség:** BECSLÉS a futásidő és a modellszint percdíja alapján, a projekt `.pipeline/meres.yml` fájljából (`koltseg.forras: "becsles"`). Ha a projektben megjelenik a `CURSOR_ADMIN_API_KEY` titok, az Irányító óránként a Cursor admin API-ból (`filtered-usage-events`) kitölti a mért értéket (`koltseg.forras: "mert"`), de csak ha az esemény `conversationId`-ja megegyezik a futás `session_id`-jával (`actions/meres-koltseg`). Kulcs nélkül ez a lépés nem csinál semmit.
+- **Jogok:** az `agent-run.yml` hívóinak plafonjában `issues: write` is van (a `meres` job kéri; az ügynök jobja továbbra is csak `contents: write`).
+- **Lekérdezés és jogosultság:** a mérést a pult (igény részletei, havi összesítő), a Slack `/meres #123` és `/meres honap` parancs, valamint a Claude `igeny_merese` eszköze összesíti – mindhárom csak a projekt repó `MERES_OLVASOK` változójában felsoroltaknak (U… vagy C…); hiányzó vagy üres változónál senkinek. Az issue-kon lévő mérési kommenteket a repó olvasói látják.
+- **Belső hivatkozások:** minden belső action- és workflow-hivatkozás `@v0.5.2`.

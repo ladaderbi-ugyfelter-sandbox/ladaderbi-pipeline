@@ -66,6 +66,8 @@ on:
         value: ${{ jobs.run.outputs.verdikt }}
       sikeres:
         value: ${{ jobs.run.outputs.sikeres }}
+      ido_ms:                                   # v0.5.2: a futás ideje (Cursor CLI duration_ms, ennek hiányában faliórás idő)
+        value: ${{ jobs.run.outputs.ido_ms }}
 
 jobs:
   run:
@@ -79,6 +81,16 @@ jobs:
       model: ${{ steps.m.outputs.model }}
       verdikt: ${{ steps.v.outputs.verdikt }}
       sikeres: ${{ steps.push.outputs.sikeres }}
+      # v0.5.2: mérés (a meres job írja az igényre, nem ez a job)
+      szint: ${{ steps.m.outputs.szint }}
+      felminosites: ${{ steps.m.outputs.felminosites }}
+      eszkalacio: ${{ steps.m.outputs.eszkalacio }}
+      kor_korlat: ${{ steps.m.outputs.kor_korlat }}
+      rc: ${{ steps.agent.outputs.rc }}
+      kezdes_ms: ${{ steps.agent.outputs.kezdes_ms }}
+      vege_ms: ${{ steps.agent.outputs.vege_ms }}
+      ido_ms: ${{ steps.o.outputs.ido_ms }}
+      session_id: ${{ steps.o.outputs.session_id }}
     env:
       AGENT: ${{ inputs.agent }}
       IGENY: ${{ inputs.igeny }}
@@ -173,30 +185,34 @@ jobs:
             sorok=$(git diff --numstat "origin/$ALAP...HEAD" 2>/dev/null | awk '{a+=$1+$2} END{print a+0}')
             krit=false
             while IFS= read -r g; do
+              # shellcheck disable=SC2053
               while IFS= read -r f; do [[ -n "$f" && "$f" == $g ]] && krit=true; done <<< "$fajlok"
             done < <(q '.felminosites.kritikus_utvonalak[]')
             if [ "$n" -ge "$(q .felminosites.erintett_fajlok_min)" ] || [ "$sorok" -ge "$(q .felminosites.diff_sorok_min)" ] || $krit; then
-              s=$((s + 1)); ok="felminősítve (fájlok: $n, sorok: $sorok, kritikus: $krit)"
+              s=$((s + 1)); ok="felminősítve (fájlok: $n, sorok: $sorok, kritikus: $krit)"; echo "felminosites=igen" >> "$GITHUB_OUTPUT"
             fi
           fi
 
           # Eszkaláció: N sikertelen kör után egy szinttel feljebb; a keret kimerülése után nincs több AI-futás
           per=$(q .eszkalacio.sikertelen_kor_szintenkent); maxkor=$(q .eszkalacio.max_kor_osszesen)
           if [ "$KOR" -gt "$maxkor" ]; then
+            echo "kor_korlat=igen" >> "$GITHUB_OUTPUT"
             echo "::error::Kimerült az eszkaláció ($KOR. kör > $maxkor): a hívó allapot:emberhez állapotba teszi a ládát"
             exit 1
           fi
           lep=$(( (KOR - 1) / per ))
-          if [ "$lep" -gt 0 ]; then s=$((s + lep)); ok="$ok + eszkaláció ($KOR. kör)"; fi
+          if [ "$lep" -gt 0 ]; then s=$((s + lep)); ok="$ok + eszkaláció ($KOR. kör)"; echo "eszkalacio=igen" >> "$GITHUB_OUTPUT"; fi
           [ "$s" -le "$m" ] || s=$m
           model=$(q ".szintek[] | select(.sorrend == $s) | .model")
 
           # Hívói felülírás: modell csak a szintek közül, és legfeljebb a szerep max_szint-jéig
           if [ -n "$IN_MODEL" ]; then
             ms=$(q '.szintek[] | select(.model == env(IN_MODEL)) | .sorrend')
+            # shellcheck disable=SC2015
             [ -n "$ms" ] && [ "$ms" -le "$m" ] || { echo "::error::Nem engedélyezett modell: $IN_MODEL"; exit 1; }
             model="$IN_MODEL"; ok="hívó által megadva"
           fi
+          # shellcheck disable=SC2015
           [ -n "$model" ] && [ "$model" != "null" ] || { echo "::error::Nincs modell a $s. szinthez"; exit 1; }
 
           # Kemény korlátok: a hívó csak csökkenthet
@@ -206,11 +222,13 @@ jobs:
           if [[ "$IN_TURNS"   =~ ^[0-9]+$ ]] && [ "$IN_TURNS" -lt "$turns" ]; then turns=$IN_TURNS; fi
           if [[ "$IN_TIMEOUT" =~ ^[0-9]+$ ]] && [ "$IN_TIMEOUT" -ge 1 ] && [ "$IN_TIMEOUT" -lt "$timeout" ]; then timeout=$IN_TIMEOUT; fi
           if [[ "$IN_BUDGET"  =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk "BEGIN{exit !($IN_BUDGET < $budget)}"; then budget=$IN_BUDGET; fi
+          # shellcheck disable=SC2015
           [[ "$timeout" =~ ^[0-9]+$ ]] && [ "$timeout" -ge 1 ] && [ "$timeout" -le 55 ] || { echo "::error::Érvénytelen timeout_minutes: $timeout"; exit 1; }
 
           {
             echo "model=$model"; echo "max_turns=$turns"; echo "max_budget_usd=$budget"; echo "timeout=$timeout"
             echo "futtato=$(q '.futtato // "cursor"')"
+            echo "szint=$(MODEL="$model" yq -r '[.szintek | to_entries[] | select(.value.model == env(MODEL)) | .key][0] // ""' "$R")"
           } >> "$GITHUB_OUTPUT"
           echo "### $AGENT · $KOR. kör · modell: $model ($ok) · időkorlát: $timeout perc" >> "$GITHUB_STEP_SUMMARY"
 
@@ -321,6 +339,7 @@ jobs:
           MODEL: ${{ steps.m.outputs.model }}
           TIMEOUT: ${{ steps.m.outputs.timeout }}
         run: |
+          echo "kezdes_ms=$(date +%s%3N)" >> "$GITHUB_OUTPUT"
           set +e
           # --print: nem interaktív; --trust: munkaterület megbízható (headless); --force: a fájlírás jóváhagyás nélkül
           # (a .cursor/cli.json tiltásai ekkor is érvényesek); a valódi határ a futás utáni gépi útvonal-ellenőrzés.
@@ -329,7 +348,7 @@ jobs:
             "$(cat "$RUNNER_TEMP/prompt.md")" > "$RUNNER_TEMP/agent-kimenet.json" 2> "$RUNNER_TEMP/agent-hiba.log"
           rc=$?
           set -e
-          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          { echo "rc=$rc"; echo "vege_ms=$(date +%s%3N)"; } >> "$GITHUB_OUTPUT"
           tail -c 4000 "$RUNNER_TEMP/agent-hiba.log" || true
           if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
             echo "::error::Időkorlát ($TIMEOUT perc): sikertelen kör"; exit 1
@@ -339,13 +358,22 @@ jobs:
                  "$RUNNER_TEMP/agent-kimenet.json" 2>/dev/null || echo "ismeretlen")
           [ "$hiba" = "false" ] || { echo "::error::A futtató hibát jelzett (is_error: $hiba)"; cat "$RUNNER_TEMP/agent-kimenet.json"; exit 1; }
 
-      - name: Futás összegzője (szerepenkénti méréshez)
+      - id: o
+        name: Futás összegzője (szerepenkénti méréshez)
         if: always() && steps.agent.outcome != 'skipped'
         env:
           FUTTATO: ${{ steps.m.outputs.futtato }}
+          KEZDES: ${{ steps.agent.outputs.kezdes_ms }}
+          VEGE: ${{ steps.agent.outputs.vege_ms }}
         run: |
           K="$RUNNER_TEMP/agent-kimenet.json"
           ido=$(jq -r 'if type=="array" then (map(select(.type=="result"))|last|.duration_ms) else .duration_ms end // "?"' "$K" 2>/dev/null || echo "?")
+          ses=$(jq -r 'if type=="array" then (map(select(.type=="result"))|last|.session_id) else .session_id end // ""' "$K" 2>/dev/null || true)
+          # v0.5.2: mérés – ha a CLI nem adott időt (pl. időtúllépés), a faliórás idő számít
+          mido="$ido"
+          if ! [[ "$mido" =~ ^[0-9]+$ ]] && [[ "$KEZDES" =~ ^[0-9]+$ && "$VEGE" =~ ^[0-9]+$ ]]; then mido=$((VEGE - KEZDES)); fi
+          if [[ "$mido" =~ ^[0-9]+$ ]]; then echo "ido_ms=$mido" >> "$GITHUB_OUTPUT"; fi
+          if [[ "$ses" =~ ^[A-Za-z0-9-]{8,80}$ ]]; then echo "session_id=$ses" >> "$GITHUB_OUTPUT"; fi
           {
             echo "Futtató: $FUTTATO · kilépési kód: ${{ steps.agent.outputs.rc }} · időtartam: ${ido} ms"
             echo
@@ -355,6 +383,7 @@ jobs:
             echo
             echo '</details>'
           } >> "$GITHUB_STEP_SUMMARY"
+          # shellcheck disable=SC2015
           mkdir -p "$RUNNER_TEMP/naplo" && cp "$K" "$RUNNER_TEMP/agent-hiba.log" "$RUNNER_TEMP/naplo/" 2>/dev/null || true
 
       - name: Futásnapló mentése
@@ -410,3 +439,59 @@ jobs:
         run: |
           sor=$(head -n 1 "$KIMENET" | tr -d '\r')
           if [[ "$sor" =~ ^VERDIKT:\ (ELFOGADVA|JAVITANDO|KEZI_ATNEZES)$ ]]; then echo "verdikt=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"; fi
+
+  # v0.5.2: mérési sor az igényen (<!-- meres {…} -->). Külön job: az ügynököt futtató job nem írhatja a saját mérését.
+  # Soha nem bukik (continue-on-error + a meres action csak figyelmeztet), így a hívó kiértékelését nem befolyásolja.
+  meres:
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      issues: write
+    steps:
+      - id: r
+        name: Mérési sor összeállítása (csak validált mezők)
+        env:
+          AGENT: ${{ inputs.agent }}
+          KOR: ${{ inputs.kor }}
+          MODEL: ${{ needs.run.outputs.model }}
+          SZINT: ${{ needs.run.outputs.szint }}
+          FELM: ${{ needs.run.outputs.felminosites }}
+          ESZK: ${{ needs.run.outputs.eszkalacio }}
+          KORLAT: ${{ needs.run.outputs.kor_korlat }}
+          RC: ${{ needs.run.outputs.rc }}
+          IDO: ${{ needs.run.outputs.ido_ms }}
+          KEZDES: ${{ needs.run.outputs.kezdes_ms }}
+          VEGE: ${{ needs.run.outputs.vege_ms }}
+          SES: ${{ needs.run.outputs.session_id }}
+          VERDIKT: ${{ needs.run.outputs.verdikt }}
+          SIKERES: ${{ needs.run.outputs.sikeres }}
+          SHA: ${{ needs.run.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          szam() { if [[ "$1" =~ ^[0-9]{1,15}$ ]]; then echo "$1"; else echo null; fi; }
+          szo() { if [[ "$1" =~ ^[A-Za-z0-9._:-]{1,80}$ ]]; then echo "$1"; fi; }
+          rekord=$(jq -cn --arg sz "$(szo "$AGENT")" --argjson kor "$(szam "$KOR")" --arg m "$(szo "$MODEL")" --arg s "$(szo "$SZINT")" \
+            --arg felm "$FELM" --arg eszk "$ESZK" --arg korlat "$KORLAT" --argjson rc "$(szam "$RC")" --argjson ido "$(szam "$IDO")" \
+            --argjson kezd "$(szam "$KEZDES")" --argjson vege "$(szam "$VEGE")" --arg ses "$(szo "$SES")" \
+            --arg v "$(szo "$VERDIKT")" --arg ok "$SIKERES" --arg sha "$(szo "$SHA")" '
+            {tipus: "ugynok", szerep: $sz, kor: $kor, modell: $m, szint: $s,
+             felminosites: ($felm == "igen"), eszkalacio: ($eszk == "igen"), kor_korlat: ($korlat == "igen"),
+             kilepesi_kod: $rc, ido_ms: $ido, kezdes_ms: $kezd, vege_ms: $vege, sikeres: ($ok == "true")}
+            + (if $v != "" then {verdikt: $v} else {} end)
+            + (if $ses != "" then {session_id: $ses} else {} end)
+            + (if $sha != "" then {sha: $sha} else {} end)')
+          if [[ "$IDO" =~ ^[0-9]+$ ]]; then mp="$(( (IDO + 500) / 1000 )) s"; else mp="– s"; fi
+          if [ "$SIKERES" = "true" ]; then eredmeny=sikeres; else eredmeny=sikertelen; fi
+          if [ "$KORLAT" = "igen" ]; then eredmeny="kör-korlát elérve"; fi
+          m=$(szo "$MODEL"); v=$(szo "$VERDIKT")
+          szoveg="ügynök \`$(szo "$AGENT")\` · $(szam "$KOR"). kör · $(szo "$SZINT")${m:+ ($m)} · $mp · $eredmeny${v:+ · $v}"
+          { echo "rekord=$rekord"; echo "szoveg=$szoveg"; } >> "$GITHUB_OUTPUT"
+      - uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres@v0.5.2
+        with:
+          issue: ${{ inputs.igeny }}
+          token: ${{ github.token }}
+          rekord: ${{ steps.r.outputs.rekord }}
+          szoveg: ${{ steps.r.outputs.szoveg }}

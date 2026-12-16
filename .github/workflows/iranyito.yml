@@ -8,6 +8,7 @@ on:
   workflow_call:
     secrets:
       SLACK_BOT_TOKEN: { required: true }
+      CURSOR_ADMIN_API_KEY: { required: false }   # v0.5.2: mért AI-költség (Cursor csapatfiók admin API); hiányában no-op
 permissions:
   contents: read
   issues: write
@@ -33,6 +34,7 @@ jobs:
             # v0.5: csak Bot szerzőjű jelölő számít
             jelolo=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n/comments?per_page=100" --paginate --jq '.[] | select(.user.type == "Bot") | {body}' \
               | jq -rs '[.[].body | capture("<!-- jovahagyas (?<j>\\{.*\\}) -->").j] | last')
+            # shellcheck disable=SC2015
             [ -n "$jelolo" ] && [ "$jelolo" != "null" ] || continue
             # v0.3: minden kiküldött kártya-példány (DM-ek) – régi jelölőnél az egyetlen channel/ts pár
             parok=$(echo "$jelolo" | jq -r 'if (.uzenetek // []) | length > 0 then .uzenetek[] | "\(.channel) \(.ts)" else "\(.channel) \(.ts)" end')
@@ -50,3 +52,10 @@ jobs:
                 --data "$(jq -n --arg c "$ch" --arg t "$ts" --arg x "$txt" '{channel:$c, thread_ts:$t, text:$x}')" > /dev/null || true
             done <<< "$parok"
           done
+      - name: "Mért AI-költség a mérési sorokba (v0.5.2; CURSOR_ADMIN_API_KEY nélkül no-op)"
+        if: always() && env.ALL != '1'
+        continue-on-error: true
+        uses: ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres-koltseg@v0.5.2
+        with:
+          token: ${{ github.token }}
+          admin_kulcs: ${{ secrets.CURSOR_ADMIN_API_KEY }}

@@ -1,0 +1,19 @@
+# ladaderbi-ugyfelter-sandbox/ladaderbi-pipeline/.github/actions/meres-koltseg – mért AI-költség a mérési sorokba (v0.5.2).
+# Az Irányító (iranyito.yml) hívja negyedóránként; óránként legfeljebb egyszer kérdez le.
+# CURSOR_ADMIN_API_KEY nélkül nem csinál semmit (a költség becsült marad, lásd actions/meres és .pipeline/meres.yml).
+# Kulccsal: a Cursor csapatfiók admin API-jából (POST https://api.cursor.com/teams/filtered-usage-events) a futás
+# session_id-jával egyező conversationId-jú események chargedCents és tokenUsage összegét írja vissza a mérési sorba
+# (koltseg.forras: "mert"). Egyezés nélkül a becslés marad – időablak alapján NEM rendel költséget a futáshoz.
+name: meres-koltseg
+description: "Mért AI-költség kitöltése a <!-- meres {…} --> sorokba a Cursor admin API-ból; kulcs nélkül no-op."
+inputs:
+  token:       { description: "GitHub token (issues: write)", required: true }
+  admin_kulcs: { description: "CURSOR_ADMIN_API_KEY (üresen: no-op)", required: false, default: "" }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        ADMIN_KULCS: ${{ inputs.admin_kulcs }}
+      run: python3 "$GITHUB_ACTION_PATH/koltseg.py"
