@@ -36,7 +36,7 @@ git add -A && git commit -m "ORG beállítása"
 git tag -a v0.5.3 -m "v0.5.3" && git push origin main v0.5.3
 ```
 
-A tag módosítása után (pl. javítás) a taget újra kell rakni (`git tag -f v0.4 && git push -f origin v0.4`), vagy új verziót kell kiadni (`v0.5`), és a projekt-repó hívóiban átírni.
+Egy kiadott tag nem mozdítható: nem szabad törölni, újrarakni vagy kényszerített pusht használni. Hiba esetén új verziót kell kiadni (például `v0.5.4`, a belső hivatkozásokat is erre átírva), majd a projekt-repó hívóit erre a tagre kell átállítani.
 
 ## Projekt-repó beállítások a 2. fázishoz
 
